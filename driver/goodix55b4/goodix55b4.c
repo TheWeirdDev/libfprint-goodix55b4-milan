@@ -19,6 +19,7 @@
 #include "goodix.h"
 #include "goodix_proto.h"
 #include "goodix55b4.h"
+#include "goodix55b4-baseline.h"
 #include "goodix55b4-calib.h"
 #include "goodix55b4-secrets.h"
 #include "goodix55b4-enroll.h"
@@ -39,6 +40,9 @@
  * native (default), bounded or off (= GOODIX55B4_NO_STUDY=1). */
 #define GOODIX55B4_STUDY_SUBDIR "studied"
 
+G_STATIC_ASSERT (GOODIX55B4_BASELINE_CHANNELS == GOODIX55B4_FDT_CHANNELS);
+G_STATIC_ASSERT (GOODIX55B4_CALIB_FDT_CHANNELS == GOODIX55B4_FDT_CHANNELS);
+
 struct _FpiDeviceGoodix55b4
 {
   FpiDeviceGoodixTls parent;
@@ -49,6 +53,13 @@ struct _FpiDeviceGoodix55b4
   guint8             fdt_down[GOODIX55B4_FDT_CHANNELS];
   guint8             fdt_up[GOODIX55B4_FDT_CHANNELS];
   guint16           *setup;      /* no-finger frame of this activation */
+  /* The open saw a finger the MCU took as untouched (goodix55b4-baseline.h):
+   * `setup` is NULL until a clear reading lets a scan capture it. */
+  gboolean           setup_stale;
+  gboolean           baseline_check;   /* GOODIX55B4_BASELINE_CHECK, per open */
+  gboolean           have_baseline_ref;
+  Goodix55b4Baseline baseline_ref;     /* last clear FDT reading of this unit */
+  Goodix55b4Writer  *baseline_writer;  /* writes baseline_ref, per open */
   guint16           *frame;      /* last finger frame */
   gboolean           finger_on;  /* last FDT reading said "touched" */
   guint              rearms;
@@ -61,6 +72,7 @@ struct _FpiDeviceGoodix55b4
   FpiSsm            *scan_ssm;
   GSource           *up_watchdog;
   gboolean           up_forced;  /* the watchdog re-armed this finger-up wait */
+  gboolean           lift_forced; /* the last lift came from that re-arm */
   guint              bad_images; /* consecutive image CRC mismatches */
 
   /* Milan engine. Heap-allocated: the state is ~212 KB and GObject
@@ -242,6 +254,14 @@ log_fdt (const char *what, const FdtReading *r)
 /* ------------------------------------------------------------------------ */
 /* Activation (open)                                                        */
 
+static const char *
+state_dir (void)
+{
+  const char *d = g_getenv ("GOODIX55B4_STATE_DIR");
+
+  return d && *d ? d : GOODIX55B4_STATE_DIR_DEFAULT;
+}
+
 enum activate_states {
   ACT_READ_AND_NOP,
   ACT_ENABLE_CHIP,
@@ -401,6 +421,75 @@ act_check_success (FpDevice *dev, gboolean success, gpointer ssm, GError *error)
     fpi_ssm_next_state (ssm);
 }
 
+static gchar *
+baseline_path (void)
+{
+  return g_build_filename (state_dir (), GOODIX55B4_BASELINE_FILE, NULL);
+}
+
+/* Per open: the feature flag, the reference and its writer. */
+static void
+baseline_open (FpiDeviceGoodix55b4 *self)
+{
+  g_autoptr(GError) error = NULL;
+  g_autofree gchar *path = NULL;
+
+  self->setup_stale = FALSE;
+  self->lift_forced = FALSE;
+  self->have_baseline_ref = FALSE;
+  g_clear_pointer (&self->baseline_writer, goodix55b4_writer_free);
+  self->baseline_check = goodix55b4_baseline_check_enabled ();
+  if (!self->baseline_check)
+    {
+      fp_warn ("GOODIX55B4_BASELINE_CHECK=0: finger-on-at-open check disabled");
+      return;
+    }
+  path = baseline_path ();
+  self->have_baseline_ref = goodix55b4_baseline_load (path, &self->baseline_ref,
+                                                      &error);
+  if (!self->have_baseline_ref &&
+      !g_error_matches (error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+    fp_warn ("ignoring the clear-baseline reference: %s", error->message);
+  self->baseline_writer = goodix55b4_baseline_writer_new (path);
+}
+
+/* FALSE when `values` (an FDT reading the MCU calls untouched) is in fact a
+ * finger, judged against this unit's last clear reading. A clear reading
+ * becomes the new reference when it moved; a reading above the reference
+ * always counts as clear, so a reference once taken with a finger on heals
+ * at the next clear open. */
+static gboolean
+baseline_accept (FpiDeviceGoodix55b4 *self, const guint8 *values,
+                 const char *when)
+{
+  Goodix55b4BaselineVerdict verdict;
+  guint drop = 0;
+
+  if (!self->baseline_check)
+    return TRUE;
+  verdict = goodix55b4_baseline_check (
+    self->have_baseline_ref ? &self->baseline_ref : NULL, values, &drop);
+  if (verdict == GOODIX55B4_BASELINE_FINGER)
+    {
+      fp_info ("%s: FDT values %u counts below the clear reference: finger on "
+               "the sensor", when, drop);
+      return FALSE;
+    }
+  if (self->baseline_writer &&
+      goodix55b4_baseline_should_update (
+        self->have_baseline_ref ? &self->baseline_ref : NULL, values))
+    {
+      memcpy (self->baseline_ref.values, values,
+              sizeof (self->baseline_ref.values));
+      self->have_baseline_ref = TRUE;
+      goodix55b4_writer_queue (self->baseline_writer, "baseline",
+                               g_memdup2 (&self->baseline_ref,
+                                          sizeof (self->baseline_ref)),
+                               g_free);
+    }
+  return TRUE;
+}
+
 static void
 act_baseline (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
               GError *error)
@@ -420,9 +509,29 @@ act_baseline (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
       return;
     }
   log_fdt ("baseline", &r);
+  if (((r.irq & GOODIX55B4_IRQ_TOUCH) || r.touch) && self->baseline_check)
+    {
+      /* A finger on the sensor would poison the no-finger frame. Waiting for
+       * the lift here could outlast the activation watchdog (USB reset, then
+       * a failed Claim), so open now without the frame: the first scan waits
+       * for the lift, then captures it (SCAN_REFRESH_SETUP). A touch IRQ
+       * without channel bits counts as all channels touched, so the lift
+       * cannot be reported before the finger is really gone. */
+      fp_info ("open: finger on the sensor; deferring the no-finger frame");
+      goodix55b4_fdt_up_table (&self->calib, r.values,
+                               r.touch ? r.touch :
+                               GOODIX55B4_CALIB_FDT_ALL_CHANNELS,
+                               self->fdt_up);
+      memcpy (self->fdt_down, r.values, sizeof (self->fdt_down));
+      self->finger_on = TRUE;
+      self->setup_stale = TRUE;
+      g_clear_pointer (&self->setup, g_free);
+      fpi_ssm_mark_completed (ssm);
+      return;
+    }
   if ((r.irq & GOODIX55B4_IRQ_TOUCH) || r.touch)
     {
-      /* A finger on the sensor would poison the no-finger frame: wait. */
+      /* GOODIX55B4_BASELINE_CHECK=0: the previous behaviour, wait in open. */
       if (++self->clear_tries > 25)
         {
           fpi_ssm_mark_failed (ssm, fpi_device_retry_new_msg (
@@ -437,6 +546,18 @@ act_baseline (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
     }
   memcpy (self->fdt_down, r.values, sizeof (self->fdt_down));
   self->finger_on = FALSE;
+  if (!baseline_accept (self, r.values, "open"))
+    {
+      /* Do not capture a setup frame holding the finger, and do not keep the
+       * claim waiting for the lift (gnome-shell drops the reader on a failed
+       * or slow Claim): open now, recapture once the sensor reads clear.
+       * fdt_down holds the finger values, so the lift comes back as a
+       * baseline refresh during the first finger-down wait. */
+      self->setup_stale = TRUE;
+      g_clear_pointer (&self->setup, g_free);
+      fpi_ssm_mark_completed (ssm);
+      return;
+    }
   fpi_ssm_next_state (ssm);
 }
 
@@ -544,14 +665,6 @@ activate_run_state (FpiSsm *ssm, FpDevice *dev)
       break;
     }
   (void) self;
-}
-
-static const char *
-state_dir (void)
-{
-  const char *d = g_getenv ("GOODIX55B4_STATE_DIR");
-
-  return d && *d ? d : GOODIX55B4_STATE_DIR_DEFAULT;
 }
 
 /* The open just captured a fresh no-finger frame, i.e. a new setup
@@ -747,6 +860,7 @@ activate_complete (FpiSsm *ssm, FpDevice *dev, GError *error)
       GError *deinit_error = NULL;
 
       fp_warn ("activation failed: %s", error->message);
+      g_clear_pointer (&self->baseline_writer, goodix55b4_writer_free);
       goodix_dev_deinit (dev, &deinit_error);
       g_clear_error (&deinit_error);
     }
@@ -774,6 +888,7 @@ dev_open (FpDevice *dev)
   self->clear_tries = 0;
   self->bad_images = 0;
   self->usb_reset_tried = FALSE;
+  baseline_open (self);
   activate_start (dev);
 }
 
@@ -784,6 +899,7 @@ dev_open (FpDevice *dev)
 
 enum scan_states {
   SCAN_WAIT_UP,
+  SCAN_REFRESH_SETUP, /* only while setup_stale */
   SCAN_WAIT_DOWN,
   SCAN_IMAGE,
   SCAN_PRESSED,
@@ -852,6 +968,7 @@ scan_up_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
 {
   FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
   FdtReading r;
+  gboolean forced = self->up_forced;
 
   g_clear_pointer (&self->up_watchdog, g_source_destroy);
   self->up_forced = FALSE; /* the device answered */
@@ -871,6 +988,7 @@ scan_up_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
       /* Windows: the lift reading is the next DOWN baseline. */
       memcpy (self->fdt_down, r.values, sizeof (self->fdt_down));
       self->finger_on = FALSE;
+      self->lift_forced = forced;
       fpi_device_report_finger_status_changes (dev, FP_FINGER_STATUS_NONE,
                                                FP_FINGER_STATUS_PRESENT);
       fpi_ssm_next_state (ssm);
@@ -905,23 +1023,21 @@ scan_down_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
   log_fdt ("down", &r);
   if (r.irq & GOODIX55B4_IRQ_TOUCH)
     {
-      /* Up table, as the second 0x34 of the Windows driver: from this event,
-       * value + delta on touched channels and delta - 2 on the untouched
-       * ones (a baseline + delta threshold there may never be crossed, and
-       * the lift is never reported). delta is the unit's OTP calibration. */
-      for (int i = 0; i < GOODIX55B4_FDT_CHANNELS; i++)
-        self->fdt_up[i] = (r.touch & (1u << i)) ?
-                          MIN (0xfe, r.values[i] + self->calib.fdt_delta) :
-                          self->calib.fdt_delta - 2;
+      /* Up table from this event; delta is the unit's OTP calibration. */
+      goodix55b4_fdt_up_table (&self->calib, r.values, r.touch, self->fdt_up);
       fpi_device_report_finger_status_changes (dev, FP_FINGER_STATUS_PRESENT,
                                                FP_FINGER_STATUS_NEEDED);
       fpi_ssm_next_state (ssm);
       return;
     }
   if (r.irq & GOODIX55B4_IRQ_BASELINE)
-    /* Baseline drift, no finger: refresh DOWN from this event and re-arm
-     * (OEM behaviour; see FDT-55b4.md). */
-    memcpy (self->fdt_down, r.values, sizeof (self->fdt_down));
+    {
+      /* Baseline drift, no finger: refresh DOWN from this event and re-arm
+       * (OEM behaviour; see FDT-55b4.md). It is also how a finger resting
+       * since the open reports its lift. */
+      memcpy (self->fdt_down, r.values, sizeof (self->fdt_down));
+      self->lift_forced = FALSE;
+    }
 
   if (++self->rearms > GOODIX55B4_FDT_MAX_REARMS)
     {
@@ -930,7 +1046,8 @@ scan_down_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
                              "re-arming without a touch"));
       return;
     }
-  fpi_ssm_jump_to_state (ssm, SCAN_WAIT_DOWN);
+  fpi_ssm_jump_to_state (ssm, self->setup_stale ? SCAN_REFRESH_SETUP :
+                         SCAN_WAIT_DOWN);
 }
 
 static void
@@ -990,6 +1107,35 @@ scan_pressed_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
 }
 
 static void
+scan_setup_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
+               GError *error)
+{
+  FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
+  g_autofree guint16 *setup = NULL;
+
+  if (error)
+    {
+      fpi_ssm_mark_failed (ssm, error);
+      return;
+    }
+  if (!image_crc_ok (self, ssm, data, len, SCAN_REFRESH_SETUP, "setup"))
+    return;
+  setup = g_new (guint16, GOODIX55B4_PIXELS);
+  if (!decode_frame (data, len, setup))
+    {
+      fpi_ssm_mark_failed (ssm, fpi_device_error_new_msg (
+                             FP_DEVICE_ERROR_PROTO,
+                             "Short setup image (%u bytes)", len));
+      return;
+    }
+  g_clear_pointer (&self->setup, g_free);
+  self->setup = g_steal_pointer (&setup);
+  self->setup_stale = FALSE;
+  fp_info ("sensor clear: recaptured the no-finger frame");
+  fpi_ssm_next_state (ssm);
+}
+
+static void
 scan_run_state (FpiSsm *ssm, FpDevice *dev)
 {
   FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
@@ -1012,6 +1158,18 @@ scan_run_state (FpiSsm *ssm, FpDevice *dev)
       arm_up_watchdog (self);
       break;
 
+    case SCAN_REFRESH_SETUP:
+      /* fdt_down is the latest untouched reading (open, lift or refresh).
+       * A lift forced by the up watchdog may be a finger still resting;
+       * without a reference to tell, wait for a real refresh or lift. */
+      if (self->setup_stale &&
+          !(self->lift_forced && !self->have_baseline_ref) &&
+          baseline_accept (self, self->fdt_down, "scan"))
+        goodix_tls_read_image (dev, scan_setup_cb, ssm);
+      else
+        fpi_ssm_next_state (ssm);
+      break;
+
     case SCAN_WAIT_DOWN:
       fpi_device_report_finger_status_changes (dev, FP_FINGER_STATUS_NEEDED,
                                                FP_FINGER_STATUS_NONE);
@@ -1021,6 +1179,18 @@ scan_run_state (FpiSsm *ssm, FpDevice *dev)
       break;
 
     case SCAN_IMAGE:
+      if (self->setup_stale)
+        {
+          /* The finger never left since the open: without a clean setup
+           * frame the engine would only reject it (and learn from a bad
+           * frame). Ask for a lift; the next scan waits for it (fdt_up was
+           * set by this touch) and recaptures the frame. */
+          self->finger_on = TRUE;
+          fpi_ssm_mark_failed (ssm, fpi_device_retry_new_msg (
+                                 FP_DEVICE_RETRY_REMOVE_FINGER,
+                                 "Lift the finger and touch the sensor again"));
+          break;
+        }
       goodix_tls_read_image (dev, scan_image_cb, ssm);
       break;
 
@@ -1113,6 +1283,29 @@ engine_worker (GTask *task, gpointer source, gpointer task_data,
                              "Milan engine returned no result");
 }
 
+/* "score" in the engine log is the last gallery entry's; with several
+ * prints, list each entry so a no-match can be read from the log. */
+static void
+log_gallery_scores (const GoodixMilanRuntimeOutput *out)
+{
+  g_autoptr(GString) line = NULL;
+
+  if (!out->gallery_results || out->gallery_results->len < 2)
+    return;
+  line = g_string_new ("engine: gallery scores");
+  for (guint i = 0; i < out->gallery_results->len; i++)
+    {
+      const GoodixMilanRuntimeGalleryResult *r =
+        g_ptr_array_index (out->gallery_results, i);
+
+      if (r->valid && r->evaluated)
+        g_string_append_printf (line, " [%u]=%d", r->gallery_index, r->score);
+      else
+        g_string_append_printf (line, " [%u]=invalid", r->gallery_index);
+    }
+  fp_dbg ("%s", line->str);
+}
+
 static void
 engine_task_done (GObject *source, GAsyncResult *res, gpointer user_data)
 {
@@ -1135,6 +1328,7 @@ engine_task_done (GObject *source, GAsyncResult *res, gpointer user_data)
               out->status == GOODIX_MILAN_RUNTIME_MATCH ? (int) out->winner_index : -1,
               out->quality, out->coverage, out->error ? " error: " : "",
               out->error ? out->error->message : "");
+      log_gallery_scores (out);
     }
   done (dev, out, error);
 }
@@ -1283,7 +1477,17 @@ enroll_engine_done (FpDevice *dev, GoodixMilanRuntimeOutput *out, GError *error)
 static void
 enroll_scan_done (FpiSsm *ssm, FpDevice *dev, GError *error)
 {
-  FPI_DEVICE_GOODIX55B4 (dev)->scan_ssm = NULL;
+  FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
+
+  self->scan_ssm = NULL;
+  if (error && error->domain == FP_DEVICE_RETRY)
+    {
+      /* A retry is a progress report, not the end of the enrollment. */
+      fpi_device_enroll_progress (dev, goodix55b4_enroll_count (&self->enroll),
+                                  NULL, error);
+      scan_start (dev, enroll_scan_done);
+      return;
+    }
   if (error)
     {
       enroll_finish (dev, error);
@@ -1425,7 +1629,23 @@ match_scan_done (FpiSsm *ssm, FpDevice *dev, GError *error)
       g_clear_pointer (&self->gallery_prints, g_ptr_array_unref);
       g_clear_pointer (&self->gallery_keys, g_ptr_array_unref);
       g_clear_pointer (&self->gallery_templates, g_ptr_array_unref);
-      fpi_device_action_error (dev, error);
+      if (error->domain != FP_DEVICE_RETRY)
+        {
+          fpi_device_action_error (dev, error);
+          return;
+        }
+      /* libfprint wants a retry reported as the result, then a clean
+       * completion; fprintd then asks for another touch. */
+      if (fpi_device_get_current_action (dev) == FPI_DEVICE_ACTION_IDENTIFY)
+        {
+          fpi_device_identify_report (dev, NULL, NULL, error);
+          fpi_device_identify_complete (dev, NULL);
+        }
+      else
+        {
+          fpi_device_verify_report (dev, FPI_MATCH_ERROR, NULL, error);
+          fpi_device_verify_complete (dev, NULL);
+        }
       return;
     }
 
@@ -1586,6 +1806,8 @@ close_complete (FpiSsm *ssm, FpDevice *dev, GError *error)
   /* Waits for queued studied templates, as for the engine state. */
   g_clear_pointer (&self->study_writer, goodix55b4_writer_free);
   g_clear_pointer (&self->studied, g_hash_table_unref);
+  g_clear_pointer (&self->baseline_writer, goodix55b4_writer_free);
+  self->setup_stale = FALSE;
   goodix_dev_deinit (dev, &deinit_error);
   fpi_device_close_complete (dev, deinit_error);
 }
@@ -1658,6 +1880,7 @@ dev_finalize (GObject *object)
   g_clear_pointer (&self->gallery_templates, g_ptr_array_unref);
   g_clear_pointer (&self->study_writer, goodix55b4_writer_free);
   g_clear_pointer (&self->studied, g_hash_table_unref);
+  g_clear_pointer (&self->baseline_writer, goodix55b4_writer_free);
   G_OBJECT_CLASS (fpi_device_goodix55b4_parent_class)->finalize (object);
 }
 

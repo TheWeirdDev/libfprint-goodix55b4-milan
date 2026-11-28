@@ -134,6 +134,53 @@ test_config_build (void)
   g_assert_cmpuint (diffs, <=, 6); /* 3 tag values, 2 bytes each */
 }
 
+/* Readings logged by one unit (OTP delta 0x14). */
+static const Goodix55b4Calib unit = { .from_otp = TRUE, .tcode = 0x100,
+                                      .fdt_delta = 0x14 };
+
+static void
+test_fdt_up_touched (void)
+{
+  /* down event: irq 0x0002 touch 0xfff */
+  static const guint8 down[] = { 0x7f, 0x96, 0x88, 0x78, 0x89, 0x98,
+                                 0x83, 0x75, 0x81, 0x95, 0x93, 0x74 };
+  guint8 up[GOODIX55B4_CALIB_FDT_CHANNELS];
+
+  goodix55b4_fdt_up_table (&unit, down, 0x0fff, up);
+  for (guint i = 0; i < GOODIX55B4_CALIB_FDT_CHANNELS; i++)
+    g_assert_cmpuint (up[i], ==, down[i] + 0x14);
+}
+
+static void
+test_fdt_up_partial (void)
+{
+  /* open-time baseline with a finger: irq 0x0100 touch 0x088 */
+  static const guint8 v[] = { 0x72, 0x8b, 0x7c, 0x68, 0x7f, 0x8e,
+                              0x8a, 0x69, 0x7a, 0x8d, 0x7e, 0x71 };
+  guint8 up[GOODIX55B4_CALIB_FDT_CHANNELS];
+
+  goodix55b4_fdt_up_table (&unit, v, 0x088, up);
+  for (guint i = 0; i < GOODIX55B4_CALIB_FDT_CHANNELS; i++)
+    g_assert_cmpuint (up[i], ==, (i == 3 || i == 7) ? v[i] + 0x14 : 0x12);
+}
+
+static void
+test_fdt_up_none_and_cap (void)
+{
+  guint8 v[GOODIX55B4_CALIB_FDT_CHANNELS];
+  guint8 up[GOODIX55B4_CALIB_FDT_CHANNELS];
+
+  memset (v, 0xf0, sizeof (v));
+  /* capped at 0xfe: 0xf0 + 0x14 would overflow the threshold range */
+  goodix55b4_fdt_up_table (&unit, v, GOODIX55B4_CALIB_FDT_ALL_CHANNELS, up);
+  for (guint i = 0; i < GOODIX55B4_CALIB_FDT_CHANNELS; i++)
+    g_assert_cmpuint (up[i], ==, 0xfe);
+  /* no channel touched: all at the untouched level; bits above 11 ignored */
+  goodix55b4_fdt_up_table (&unit, v, 0xf000, up);
+  for (guint i = 0; i < GOODIX55B4_CALIB_FDT_CHANNELS; i++)
+    g_assert_cmpuint (up[i], ==, 0x12);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -141,5 +188,8 @@ main (int argc, char **argv)
   g_test_add_func ("/calib/otp-unusable", test_otp_unusable);
   g_test_add_func ("/calib/otp-values", test_otp_values);
   g_test_add_func ("/calib/config-build", test_config_build);
+  g_test_add_func ("/calib/fdt-up-touched", test_fdt_up_touched);
+  g_test_add_func ("/calib/fdt-up-partial", test_fdt_up_partial);
+  g_test_add_func ("/calib/fdt-up-none-and-cap", test_fdt_up_none_and_cap);
   return g_test_run ();
 }
