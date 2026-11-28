@@ -3,7 +3,7 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
-## Unreleased
+## v1.94.100.m9 - 2026-11-28
 
 - Fixed sessions where every fingerprint attempt was rejected (typically on
   the lock screen) while `fprintd-verify` worked right after. If a finger
