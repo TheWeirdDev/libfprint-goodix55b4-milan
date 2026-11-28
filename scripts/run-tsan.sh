@@ -30,7 +30,7 @@ read -ra CFLAGS <<< "$(pkg-config --cflags glib-2.0 gio-2.0 gusb)"
 read -ra LIBS <<< "$(pkg-config --libs glib-2.0 gio-2.0 libdeflate)"
 # One compiler call per suite: several sources share a basename (mask.c,
 # study.c), so separate objects would overwrite each other.
-for suite in goodix55b4-writer goodix55b4-state; do
+for suite in goodix55b4-writer goodix55b4-state goodix55b4-baseline; do
     nice cc -std=gnu11 -O1 -g -fsanitize=thread -w -I"$DRV" -I"$LF/libfprint" \
         -I"$LF_BUILD/libfprint" "${CFLAGS[@]}" "$ROOT/tests/test-$suite.c" \
         "${SRCS[@]}" -o "$OUT/test-$suite" -lpthread "${LIBS[@]}"

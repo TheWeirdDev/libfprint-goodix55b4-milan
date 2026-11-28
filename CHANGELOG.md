@@ -3,6 +3,28 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
+## Unreleased
+
+- Fixed sessions where every fingerprint attempt was rejected (typically on
+  the lock screen) while `fprintd-verify` worked right after. If a finger
+  was resting on the sensor as the device opened, the sensor counted it as
+  "no finger", so the empty-sensor reference image contained the finger and
+  all matches of that session failed (engine score -4). The driver now
+  compares the open-time reading with the last finger-free reading of the
+  unit (`clear-baseline.bin` in the state directory). If a finger is on, the
+  open still completes immediately, the reference image is retaken once the
+  sensor reads clear, and a touch that comes before that gets a "remove
+  finger" retry instead of a rejection. `GOODIX55B4_BASELINE_CHECK=0`
+  turns the check off.
+- A finger the sensor does report as touching at open no longer makes the
+  open wait for the lift. That wait could last up to 5 s, as long as the
+  open's own time limit, so a held finger could trigger a USB reset and a
+  failed open (and fprintd Claim). The open now completes at once and the
+  first scan waits for the lift before taking the reference image.
+- Scan retries during enroll, verify and identify are reported as retries
+  instead of ending the action.
+- With several enrolled prints, the debug log lists each print's score.
+
 ## v1.94.100.m8 - 2026-11-23
 
 - Sensors paired by Windows can keep their Windows pairing key instead of

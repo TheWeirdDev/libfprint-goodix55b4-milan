@@ -261,6 +261,17 @@ enrolment) and from 78% to 88% (6 touches), with no false accepts.
 
 Learned templates are written in the background, and only when they changed.
 
+The driver also keeps the sensor's last finger-free reading in
+`/var/lib/fprint/goodix55b4/clear-baseline.bin`. When the device opens, it
+takes a reference picture of the empty sensor, and every touch is compared
+against it. If a finger is already resting on the sensor at that moment (for
+example, you touched it to wake the lock screen), the sensor's own touch
+detection can miss it, and every attempt of that session would be rejected.
+Comparing with the stored reading catches that case: the driver retakes the
+reference picture once you lift your finger, and asks you to lift and touch
+again if needed. Deleting the file is harmless; it is relearned at the next
+open with a clear sensor.
+
 `GOODIX55B4_STUDY_POLICY` chooses what is learned:
 
 - `native` (default): as the Windows driver. Each match adds the touch to the
@@ -285,7 +296,10 @@ prints.
 ## Troubleshooting switches
 
 Set like `GOODIX55B4_STUDY_POLICY` above (for fprintd, with
-`sudo systemctl edit fprintd`). Both are logged as warnings when active.
+`sudo systemctl edit fprintd`). All are logged as warnings when active.
+
+- `GOODIX55B4_BASELINE_CHECK=0`: turn off the finger-on-at-open check above
+  and rely on the sensor's touch flags alone, as before v1.94.100.m9.
 
 - `GOODIX55B4_LAX_CHECKSUM=1`: accept USB packs with a bad header checksum and
   images whose CRC does not match. By default such data is dropped (packs) or

@@ -123,3 +123,15 @@ goodix55b4_config_build (const Goodix55b4Calib *c, guint8 out[GOODIX55B4_CONFIG_
   out[GOODIX55B4_CONFIG_SIZE - 2] = sum & 0xff;
   out[GOODIX55B4_CONFIG_SIZE - 1] = sum >> 8;
 }
+
+void
+goodix55b4_fdt_up_table (const Goodix55b4Calib *calib,
+                         const guint8           values[GOODIX55B4_CALIB_FDT_CHANNELS],
+                         guint16                touch,
+                         guint8                 out[GOODIX55B4_CALIB_FDT_CHANNELS])
+{
+  for (guint i = 0; i < GOODIX55B4_CALIB_FDT_CHANNELS; i++)
+    out[i] = (touch & (1u << i)) ?
+             MIN (0xfe, values[i] + calib->fdt_delta) :
+             calib->fdt_delta - 2;
+}
