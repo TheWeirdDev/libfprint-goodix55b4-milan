@@ -218,6 +218,43 @@ status, flashes if needed, and waits for a finger. It saves the image as
 `fingerprint.pgm`, which should look like a fingerprint. Then restart fprintd
 (`sudo systemctl start fprintd`) and enroll.
 
+## Fingerprint for login, lock screen and sudo (PAM)
+
+Enrolling a finger only makes it available to `fprintd`. To use it for login,
+the lock screen and `sudo`, PAM has to try it first. `pam_fprintd.so` makes the
+fingerprint optional: a match authenticates immediately, and a failed or
+missing finger falls through to the password.
+
+### Arch Linux and Fedora
+
+`/etc/pam.d/system-auth` is included by `login`, `sudo` and most display
+managers. Add the line right after the `pam_faillock.so preauth` line, so the
+`success=N` jump on the following `pam_systemd_home.so` line keeps working:
+
+    auth       required                    pam_faillock.so      preauth
+    auth       sufficient                  pam_fprintd.so max-tries=2 timeout=15
+    -auth      [success=2 default=ignore]  pam_systemd_home.so
+    ...
+
+Without a faillock line, put it before `pam_unix.so` instead.
+
+### Debian and Ubuntu
+
+These use `/etc/pam.d/common-auth`. Add it before the `pam_unix.so` line:
+
+    auth       sufficient                  pam_fprintd.so max-tries=2 timeout=15
+    auth       [success=1 default=ignore]  pam_unix.so nullok
+    ...
+
+`max-tries=2` and `timeout=15` keep the wait short: after two unreadable
+touches or 15 seconds, the password prompt appears. Raise `timeout` if the
+sensor is slow to reach.
+
+Back up the file first, and check `sudo -k && sudo true` before logging out.
+The fingerprint stack is shared, so the same line covers the lock screen and
+the display manager. To revert, delete the `pam_fprintd.so` line and restore
+the backup if needed.
+
 ## Build and test without installing
 
     scripts/build-local.sh
