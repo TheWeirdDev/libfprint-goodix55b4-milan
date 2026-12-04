@@ -235,16 +235,18 @@ prompts. The `system-auth` / per-service edits below are for SDDM, LightDM,
 
 `/etc/pam.d/system-auth` is managed by `authselect` (hand edits are overwritten
 when a profile is applied and flagged by `authselect check`). Enable fingerprint
-support through `authselect` instead:
+support through `authselect` instead. The PAM module is packaged separately:
 
+    sudo dnf install fprintd-pam
     sudo authselect enable-feature with-fingerprint
 
 ### Debian and Ubuntu
 
 `/etc/pam.d/common-auth` is managed by `pam-auth-update`, and `libpam-fprintd`
 already ships a profile for it (hand edits break later `pam-auth-update` runs).
-Enable it with:
+Install it if missing and enable it with:
 
+    sudo apt install libpam-fprintd
     sudo pam-auth-update --enable fprintd
 
 ### Arch Linux
@@ -271,7 +273,8 @@ Two approaches work on Arch:
   Placing it right after `preauth` is important: if it were placed between
   `pam_systemd_home.so` and `pam_unix.so`, the `success=2` jump would skip
   `pam_unix.so` and land on `pam_faillock.so authfail`. Without a faillock
-  line, put it before `pam_unix.so`. Note that because `sufficient` returns
+  line, put it before `pam_systemd_home.so` (or before `pam_unix.so` if that
+  line is absent). Note that because `sufficient` returns
   before `pam_faillock.so authsucc` runs, a fingerprint match will not reset
   earlier failed password attempt counters.
 
