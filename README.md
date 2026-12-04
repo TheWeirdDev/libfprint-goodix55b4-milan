@@ -225,35 +225,64 @@ the lock screen and `sudo`, PAM has to try it first. `pam_fprintd.so` makes the
 fingerprint optional: a match authenticates immediately, and a failed or
 missing finger falls through to the password.
 
-### Arch Linux and Fedora
+**GNOME / GDM note:** GDM and the `gnome-shell` lock screen use the separate
+`gdm-fingerprint` PAM service and work out of the box without any PAM edits.
+Adding `pam_fprintd.so` to `system-auth` on GNOME can cause duplicate or stalled
+prompts. The `system-auth` / per-service edits below are for SDDM, LightDM,
+`sudo`, and lockers that authenticate through `login`/`system-auth`.
 
-`/etc/pam.d/system-auth` is included by `login`, `sudo` and most display
-managers. Add the line right after the `pam_faillock.so preauth` line, so the
-`success=N` jump on the following `pam_systemd_home.so` line keeps working:
+### Fedora
 
-    auth       required                    pam_faillock.so      preauth
-    auth       sufficient                  pam_fprintd.so max-tries=2 timeout=15
-    -auth      [success=2 default=ignore]  pam_systemd_home.so
-    ...
+`/etc/pam.d/system-auth` is managed by `authselect` (hand edits are overwritten
+when a profile is applied and flagged by `authselect check`). Enable fingerprint
+support through `authselect` instead:
 
-Without a faillock line, put it before `pam_unix.so` instead.
+    sudo authselect enable-feature with-fingerprint
 
 ### Debian and Ubuntu
 
-These use `/etc/pam.d/common-auth`. Add it before the `pam_unix.so` line:
+`/etc/pam.d/common-auth` is managed by `pam-auth-update`, and `libpam-fprintd`
+already ships a profile for it (hand edits break later `pam-auth-update` runs).
+Enable it with:
 
-    auth       sufficient                  pam_fprintd.so max-tries=2 timeout=15
-    auth       [success=1 default=ignore]  pam_unix.so nullok
-    ...
+    sudo pam-auth-update --enable fprintd
 
-`max-tries=2` and `timeout=15` keep the wait short: after two unreadable
-touches or 15 seconds, the password prompt appears. Raise `timeout` if the
-sensor is slow to reach.
+### Arch Linux
 
-Back up the file first, and check `sudo -k && sudo true` before logging out.
-The fingerprint stack is shared, so the same line covers the lock screen and
-the display manager. To revert, delete the `pam_fprintd.so` line and restore
-the backup if needed.
+Two approaches work on Arch:
+
+- **Per-service (recommended by the Arch Wiki):** add `pam_fprintd.so` at the
+  top of specific service files such as `/etc/pam.d/sudo`,
+  `/etc/pam.d/system-local-login`, or your display manager's PAM file:
+
+      auth       sufficient                  pam_fprintd.so max-tries=2 timeout=15
+
+  This is easy to scope and revert, and avoids bypassing `pam_faillock.so authsucc`
+  when a fingerprint matches.
+
+- **Shared (`/etc/pam.d/system-auth`):** included by `login`, `sudo`, and
+  SDDM/LightDM. Add the line right after `pam_faillock.so preauth`:
+
+      auth       required                    pam_faillock.so      preauth
+      auth       sufficient                  pam_fprintd.so max-tries=2 timeout=15
+      -auth      [success=2 default=ignore]  pam_systemd_home.so
+      ...
+
+  Placing it right after `preauth` is important: if it were placed between
+  `pam_systemd_home.so` and `pam_unix.so`, the `success=2` jump would skip
+  `pam_unix.so` and land on `pam_faillock.so authfail`. Without a faillock
+  line, put it before `pam_unix.so`. Note that because `sufficient` returns
+  before `pam_faillock.so authsucc` runs, a fingerprint match will not reset
+  earlier failed password attempt counters.
+
+`max-tries=2` and `timeout=15` keep the fallback wait short: after two
+unreadable touches or 15 seconds, the password prompt takes over. Tuning
+`timeout` is especially useful on SDDM, where the password input field blocks
+until `fprintd` times out. Raise `timeout` if the sensor is slow to reach.
+
+Back up any file you edit by hand first, and verify with `sudo -k && sudo true`
+in a separate terminal before logging out. To revert a manual edit, remove the
+`pam_fprintd.so` line and restore the backup if needed.
 
 ## Build and test without installing
 
