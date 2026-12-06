@@ -31,13 +31,21 @@ positions are stable through study.
 
 ## Larger
 
-### Review the Milan engine
-`driver/goodix55b4/milan/` (~25k lines, vendored from goodix53x5) was only
-sampled for memory safety in the template parsing paths
-(`template/codec.c`, `print.c`), which looked careful. Its behaviour is
-covered end to end by the real-frame suite, but not reviewed line by line.
-Start with code that handles data from disk or the sensor:
-`template/`, `preprocess/`, `feature/extraction.c`, then `match/`.
+### Review the rest of the Milan engine
+`driver/goodix55b4/milan/` (~25k lines, vendored from goodix53x5).
+`match/` was reviewed on 2026-12-06: its out-of-bounds read on templates
+with more than 40 features is fixed, and its skip paths now log. The other
+findings were left as they are: they reproduce the native DLL (the code is
+kept byte-exact with it), cannot be reached, or need the decompiled code to
+settle. The open one is in `selection.c`: `goodix_milan_match_selection_block_candidate`
+passes the raw `comparison_metrics[4]`, not the boundary-adjusted
+`adjusted_detail` it computes, to `selection_type12_blocked`. Check that
+against the native code before changing it.
+
+The template parsing paths (`template/codec.c`, `print.c`) were only
+sampled for memory safety, and looked careful. Still to review line by
+line, starting with code that handles data from disk or the sensor:
+`template/`, `preprocess/`, `feature/extraction.c`.
 
 ### Review the Python tools
 `tools/capture_dataset_55b4.py` and `tools/gx_tls.py` were only read as

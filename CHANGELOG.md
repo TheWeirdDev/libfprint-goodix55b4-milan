@@ -3,6 +3,16 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
+## Unreleased
+
+- An enrolled print whose stored template is corrupt and lists more than
+  40 features is now rejected with a warning instead of being matched. Before,
+  such a template made the matcher read past the end of an internal table.
+  Templates enrolled by the driver never have more than 40 features.
+- The debug log now says why a feature of an enrolled print was skipped
+  during matching (a feature that does not parse, records that do not
+  unpack, live records that do not agree with the template).
+
 ## v1.94.100.m9 - 2026-11-28
 
 - Fixed sessions where every fingerprint attempt was rejected (typically on
