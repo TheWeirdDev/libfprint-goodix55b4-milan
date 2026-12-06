@@ -12,6 +12,12 @@ as a GitHub release with its section below as the release notes.
 - The debug log now says why a feature of an enrolled print was skipped
   during matching (a feature that does not parse, records that do not
   unpack, live records that do not agree with the template).
+- Running out of memory while extracting features from a scan is now an
+  error with a warning in the log. Before, it looked like a scan with no
+  features and was answered with a retry.
+- The debug log now names the step that failed when enrollment, template
+  updates after a match, template normalization, image preprocessing or
+  feature extraction fail.
 
 ## v1.94.100.m9 - 2026-11-28
 

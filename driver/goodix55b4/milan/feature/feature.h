@@ -113,16 +113,19 @@ typedef struct
   uint16_t reserved;
 } GoodixMilanFeatureAux;
 
-size_t goodix_milan_feature_collect_materialized (const uint8_t            *feature_source,
-                                                  const uint16_t           *scales,
-                                                  const uint32_t           *magnitude,
-                                                  const int16_t            *orientation,
-                                                  size_t                    rows,
-                                                  size_t                    columns,
-                                                  GoodixMilanFeatureRecord *records,
-                                                  GoodixMilanFeatureRank   *ranks,
-                                                  GoodixMilanFeatureAux    *auxiliary,
-                                                  size_t                    capacity);
+/* Returns 0 and the materialized count in *count, or -1 (logged) when the
+ * arguments are invalid or memory runs out. */
+int goodix_milan_feature_collect_materialized (const uint8_t            *feature_source,
+                                               const uint16_t           *scales,
+                                               const uint32_t           *magnitude,
+                                               const int16_t            *orientation,
+                                               size_t                    rows,
+                                               size_t                    columns,
+                                               GoodixMilanFeatureRecord *records,
+                                               GoodixMilanFeatureRank   *ranks,
+                                               GoodixMilanFeatureAux    *auxiliary,
+                                               size_t                    capacity,
+                                               size_t                   *count);
 
 int goodix_milan_feature_should_retry_scale_space (size_t       materialized_count,
                                                    unsigned int pass_marker,

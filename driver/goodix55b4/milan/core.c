@@ -18,6 +18,7 @@
 #include "milan/preprocess/state.h"
 #include "milan/study/order.h"
 #include "milan/study/policy.h"
+#include "milan/log-private.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -233,6 +234,7 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
   int apply_metadata_mask;
   int classification_status;
   int post_status;
+  const char *failure = "out of memory";
   int result = -1;
 
   if (state)
@@ -252,7 +254,10 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
       (purpose != GOODIX_MILAN_PURPOSE_IDENTIFY &&
        purpose != GOODIX_MILAN_PURPOSE_ENROLL) ||
       !output || !quality || !coverage)
-    return -1;
+    {
+      milan_dbg ("Milan preprocess: missing argument or unknown purpose");
+      return -1;
+    }
   *quality = 0;
   *coverage = 0;
   setup_map = malloc (count * sizeof(*setup_map));
@@ -289,6 +294,7 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
       result = GOODIX_MILAN_PREPROCESS_RETRY_RAW_ADMISSION;
       goto out;
     }
+  failure = "setup map, mask or contrast mask failed";
   if (goodix_milan_preprocess_make_setup_map (
         setup_map, GOODIX_MILAN_SENSOR_ROWS, GOODIX_MILAN_SENSOR_COLUMNS,
         setup_map, &rounded_mean) != 0 ||
@@ -316,6 +322,7 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
   if (admitted_pixels * 10 > count * 9)
     {
       auxiliary_samples = state->auxiliary_sample_count;
+      failure = "gain update failed";
       if (first_update_frame_core (
             normalized_live, setup_map, state->calibration_map,
             state->application_gain_map, state->auxiliary_gain_map,
@@ -362,6 +369,7 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
     refined_pixels += contrast_mask[i] != 0;
   refined_percent = (uint16_t) (refined_pixels * 100 / count);
 
+  failure = "contrast, refinement or output selection failed";
   if (goodix_milan_preprocess_contrast (
         working, contrast_mask, GOODIX_MILAN_SENSOR_ROWS,
         GOODIX_MILAN_SENSOR_COLUMNS, contrast) != 0 ||
@@ -375,6 +383,7 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
         contrast, refined, selection_mask, GOODIX_MILAN_SENSOR_ROWS,
         GOODIX_MILAN_SENSOR_COLUMNS, 800, output, &selected_refined) != 0)
     goto out;
+  failure = "post-render failed";
   post_status = milan_profile9_post_render (
     state, normalized_live, setup_map, contrast_mask, working,
     optional_plane0, reciprocal_plane, output, selection_mask,
@@ -392,6 +401,7 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
     GOODIX_MILAN_SENSOR_COLUMNS, first_metadata_mode, first_metadata_apply);
   free (first_metadata_owned_mask);
   first_metadata_owned_mask = NULL;
+  failure = "broken-pixel classification failed";
   classification_status = goodix_milan_profile9_build_broken_mask (
     state, difference, setup_map, normalized_live, contrast_mask,
     GOODIX_MILAN_SENSOR_ROWS, GOODIX_MILAN_SENSOR_COLUMNS, broken_mask,
@@ -402,6 +412,7 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
   milan_profile9_encode_metadata (
     output, broken_mask, GOODIX_MILAN_SENSOR_ROWS,
     GOODIX_MILAN_SENSOR_COLUMNS, metadata_mode, apply_metadata_mask);
+  failure = "quality measurement failed";
   if (
       goodix_milan_preprocess_quality (
         output, GOODIX_MILAN_SENSOR_ROWS, GOODIX_MILAN_SENSOR_COLUMNS,
@@ -417,6 +428,8 @@ goodix_milan_preprocess (GoodixMilanPreprocessState *state,
              ? classification_status : post_status;
 
 out:
+  if (result < 0)
+    milan_dbg ("Milan preprocess failed: %s", failure);
   free (first_metadata_owned_mask);
   free (selection_mask);
   free (contrast_mask);
@@ -632,15 +645,12 @@ goodix_milan_preprocess_build_mask (const uint16_t *normalized_live,
       int valid = 1;
 
       if (difference < selected_threshold)
-        {
-          valid = 0;
-          invalid_count++;
-        }
+        valid = 0;
       if (normalized_live[i] == MILAN_ADC_MAX)
-        {
-          valid = 0;
-          invalid_count++;
-        }
+        valid = 0;
+      /* Once per pixel: a pixel both below threshold and saturated used to
+       * count twice, driving valid_percent negative. */
+      invalid_count += !valid;
 
       mask[i] = valid ? UINT8_MAX : 0;
     }

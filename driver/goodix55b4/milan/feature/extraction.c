@@ -9,6 +9,7 @@
  */
 
 #include "milan/feature/feature.h"
+#include "milan/log-private.h"
 #include "milan/private.h"
 
 #include <stddef.h>
@@ -438,11 +439,15 @@ feature_extract_records (
   int32_t *gradient_input = NULL;
   uint32_t *magnitude = NULL;
   int16_t *gradient_orientation = NULL;
+  const char *failure = "out of memory";
   int result = -1;
 
   if (!frame || !records || !record_count || !zero_flag_count || rows < 2 ||
       columns < 8 || columns > SIZE_MAX / rows)
-    return -1;
+    {
+      milan_dbg ("Milan extraction: missing argument or bad frame size");
+      return -1;
+    }
   cropped_columns = columns / 8 * 8;
   count = rows * cropped_columns;
   offset = (columns - cropped_columns) / 2;
@@ -458,6 +463,7 @@ feature_extract_records (
       !scales || !gradient_input || !magnitude ||
       !gradient_orientation)
     goto out;
+  failure = "enhancement, blur, gradients or scale space failed";
   for (size_t row = 0; row < rows; row++)
     memcpy (cropped + row * cropped_columns,
             frame + row * columns + offset, cropped_columns);
@@ -472,13 +478,18 @@ feature_extract_records (
         blurred, rows, cropped_columns, pass_marker, scales) != 0)
     goto out;
 
-  materialized_count = goodix_milan_feature_collect_materialized (
-    blurred, scales, magnitude, gradient_orientation, rows, cropped_columns,
-    materialized, ranks, auxiliary, MILAN_FEATURE_MATERIALIZED_LIMIT);
+  /* A failure here used to look like a frame with no features. */
+  failure = "features do not collect";
+  if (goodix_milan_feature_collect_materialized (
+        blurred, scales, magnitude, gradient_orientation, rows,
+        cropped_columns, materialized, ranks, auxiliary,
+        MILAN_FEATURE_MATERIALIZED_LIMIT, &materialized_count) != 0)
+    goto out;
   if (goodix_milan_feature_should_retry_scale_space (
         materialized_count, pass_marker, configured_retry))
     {
       pass_marker = 100;
+      failure = "retry pass failed";
       if (feature_build_scale_space_pass (
             blurred, rows, cropped_columns, pass_marker, scales) != 0)
         goto out;
@@ -486,15 +497,17 @@ feature_extract_records (
             enhanced, rows, cropped_columns, pass_marker, gradient_input,
             magnitude, gradient_orientation) != 0)
         goto out;
-      materialized_count = goodix_milan_feature_collect_materialized (
-        blurred, scales, magnitude, gradient_orientation, rows,
-        cropped_columns, materialized, ranks, auxiliary,
-        MILAN_FEATURE_MATERIALIZED_LIMIT);
+      if (goodix_milan_feature_collect_materialized (
+            blurred, scales, magnitude, gradient_orientation, rows,
+            cropped_columns, materialized, ranks, auxiliary,
+            MILAN_FEATURE_MATERIALIZED_LIMIT, &materialized_count) != 0)
+        goto out;
     }
   size_t limit = capacity < 150 ? capacity : 150;
   *record_count = feature_finish_pretransform_records (
     magnitude, gradient_orientation, rows, cropped_columns, records, limit,
     materialized, ranks, auxiliary, materialized_count);
+  failure = "broken-pixel filter failed";
   if (broken_mask && *record_count != 0 &&
       feature_filter_broken_pixels (
         records, record_count, broken_mask, rows, columns, validity_mask,
@@ -508,6 +521,8 @@ feature_extract_records (
   result = 0;
 
 out:
+  if (result != 0)
+    milan_dbg ("Milan extraction failed: %s", failure);
   free (gradient_orientation);
   free (magnitude);
   free (gradient_input);

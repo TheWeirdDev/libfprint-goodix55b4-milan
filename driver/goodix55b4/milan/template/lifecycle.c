@@ -14,6 +14,7 @@
 #include "milan/relations.h"
 #include "milan/template/codec-private.h"
 #include "milan/template/normalization.h"
+#include "milan/log-private.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -219,11 +220,18 @@ goodix_milan_template_normalize_unpacked (
             unpacked->feature_elements[feature_index],
             unpacked->feature_element_sizes[feature_index], 0xb5,
             &active) != 0)
-        return -1;
+        {
+          milan_dbg ("Milan normalize: feature %zu does not parse",
+                     feature_index);
+          return -1;
+        }
       feature_copies[feature_index] = malloc (
         unpacked->feature_element_sizes[feature_index]);
       if (!feature_copies[feature_index])
-        return -1;
+        {
+          milan_warn ("Milan normalize: out of memory");
+          return -1;
+        }
       memcpy (feature_copies[feature_index],
               unpacked->feature_elements[feature_index],
               unpacked->feature_element_sizes[feature_index]);
@@ -234,7 +242,11 @@ goodix_milan_template_normalize_unpacked (
           goodix_milan_feature_mask_expand (feature.inline_mask, residual);
           if (goodix_milan_template_reference_transform (
                 unpacked, feature_index, 0, current_transform) != 0)
-            return -1;
+            {
+              milan_dbg ("Milan normalize: feature %zu has no reference "
+                         "transform", feature_index);
+              return -1;
+            }
           for (size_t other_index = 0;
                other_index < unpacked->feature_count; other_index++)
             {
@@ -254,13 +266,19 @@ goodix_milan_template_normalize_unpacked (
                 {
                   if (other_index == feature_index)
                     continue;
+                  milan_dbg ("Milan normalize: feature %zu does not parse",
+                             other_index);
                   return -1;
                 }
               if (other_active == 0)
                 continue;
               if (goodix_milan_template_reference_transform (
                     unpacked, other_index, 1, other_transform) != 0)
-                return -1;
+                {
+                  milan_dbg ("Milan normalize: feature %zu has no reference "
+                             "transform", other_index);
+                  return -1;
+                }
               goodix_milan_transform_compose (
                 other_transform, current_transform, footprint_transform);
               footprint_transform[2] = goodix_milan_template_normalization_sar1 (
@@ -285,7 +303,11 @@ goodix_milan_template_normalize_unpacked (
             feature_copies[feature_index],
             unpacked->feature_element_sizes[feature_index], 0xbb,
             residual_count) != 0)
-        return -1;
+        {
+          milan_dbg ("Milan normalize: feature %zu residual does not patch",
+                     feature_index);
+          return -1;
+        }
     }
   return 0;
 }
@@ -300,14 +322,22 @@ goodix_milan_template_normalize (
 {
   GoodixMilanUnpackedTemplate *unpacked = NULL;
   uint8_t *feature_copies[GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY] = { 0 };
+  const char *failure = "out of memory";
   int result = -1;
 
   if (!current_template || !packed || !packed_size)
-    return -1;
+    {
+      milan_dbg ("Milan normalize: missing argument");
+      return -1;
+    }
   unpacked = malloc (sizeof(*unpacked));
-  if (!unpacked || goodix_milan_template_unpack (
+  if (!unpacked)
+    goto out;
+  failure = "template does not unpack";
+  if (goodix_milan_template_unpack (
         current_template, current_template_size, unpacked) != 0)
     goto out;
+  failure = "graph reference is inconsistent";
   if (unpacked->metadata.graph_established == 1)
     {
       if (unpacked->metadata.graph_reference_index < 0 ||
@@ -333,11 +363,13 @@ goodix_milan_template_normalize (
             goto out;
         }
     }
+  failure = "features do not normalize";
   if (goodix_milan_template_normalize_unpacked (
         unpacked, feature_copies,
         unpacked->normalization_overlap_counts) != 0)
     goto out;
 
+  failure = "template does not pack";
   result = goodix_milan_template_pack (
     unpacked->feature_elements, unpacked->feature_element_sizes,
     unpacked->feature_count, unpacked->relations, unpacked->relation_count,
@@ -345,6 +377,8 @@ goodix_milan_template_normalize (
     packed, packed_capacity, packed_size);
 
 out:
+  if (result != 0)
+    milan_dbg ("Milan normalize failed: %s", failure);
   for (size_t i = 0; i < GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY; i++)
     free (feature_copies[i]);
   free (unpacked);

@@ -31,21 +31,39 @@ positions are stable through study.
 
 ## Larger
 
-### Review the rest of the Milan engine
-`driver/goodix55b4/milan/` (~25k lines, vendored from goodix53x5).
-`match/` was reviewed on 2026-12-06: its out-of-bounds read on templates
-with more than 40 features is fixed, and its skip paths now log. The other
-findings were left as they are: they reproduce the native DLL (the code is
-kept byte-exact with it), cannot be reached, or need the decompiled code to
-settle. The open one is in `selection.c`: `goodix_milan_match_selection_block_candidate`
-passes the raw `comparison_metrics[4]`, not the boundary-adjusted
-`adjusted_detail` it computes, to `selection_type12_blocked`. Check that
-against the native code before changing it.
+### Check Milan findings against the native DLL
+`driver/goodix55b4/milan/` (~25k lines, vendored from goodix53x5) was
+reviewed on 2026-12-06: `match/` first, then the rest. The fixes that
+cannot change matching results are in (out-of-bounds read on templates
+with more than 40 features, out-of-memory in feature collection no longer
+reads as "no features", `build_mask` double count, failure paths log).
+The findings below look like bugs in the code but may reproduce the DLL,
+and none is covered by the native fixtures. Compare each with DLL output
+(under Wine, as the upstream `tests/native-*` generators do) before
+changing it:
 
-The template parsing paths (`template/codec.c`, `print.c`) were only
-sampled for memory safety, and looked careful. Still to review line by
-line, starting with code that handles data from disk or the sensor:
-`template/`, `preprocess/`, `feature/extraction.c`.
+- `template/codec.c` packs an orientation of -32768 as 0, a 180° flip.
+  Extraction rounds every angle within ~1.4° of ±180° to -32768.
+- `enrollment/propagation.c` `propagate_lower` composes multi-hop paths as
+  `compose (route, path)`; with relations stored high-to-low index, the
+  frames line up only as `compose (path, route)`. Matters with rotation.
+- `relations.c` `goodix_milan_match_reference_transform` returns identity
+  for a template with no graph, and `study_append` stores it as the new
+  feature's relation when it creates the graph; `match_transform` looks
+  intended. Needs an enrollment where no pair had more than 5 inliers.
+- `feature/materialization.c` takes the vertical boundary class before the
+  `+8 & 0xfff0` rounding; `codec.c` unpack takes it after, so a record can
+  change class across save and reload.
+- `match/selection.c` `goodix_milan_match_selection_block_candidate`
+  passes the raw `comparison_metrics[4]`, not the `adjusted_detail` it
+  computes, to `selection_type12_blocked`.
+
+Checked and left alone: the broken-pixel filter in `feature/extraction.c`
+checks only x, but refinement keeps y within the frame. A RETRY_CENTER
+rollback (`delete_last`) keeps the graph and bridged relations the removed
+sample created; they stay valid between the remaining samples, and the
+removed sample is never the reference. `preprocess/classification.c` and
+`debug-hooks.c` were only skimmed.
 
 ### Review the Python tools
 `tools/capture_dataset_55b4.py` and `tools/gx_tls.py` were only read as

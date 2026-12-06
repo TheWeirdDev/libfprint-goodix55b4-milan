@@ -12,6 +12,7 @@
 
 #include "drivers_api.h"
 #include "milan/enrollment/propagation.h"
+#include "milan/log-private.h"
 #include "milan/match/match.h"
 #include "milan/match/info-private.h"
 #include "milan/milan.h"
@@ -423,10 +424,16 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
   size_t combined_size = 0;
   size_t normalized_size = 0;
   GBytes *result = NULL;
+  const char *failure = NULL;
+  guint failed_template = 0;
 
   if (!templates || templates->len == 0 ||
       templates->len > GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT)
-    return NULL;
+    {
+      milan_dbg ("Milan combine templates: no templates, or more than %d",
+                 GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT);
+      return NULL;
+    }
   unpacked = g_new0 (GoodixMilanUnpackedTemplate, 1);
   relation_matrix = g_new0 (GoodixMilanRelationMatrix, 1);
   for (guint i = 0; i < templates->len; i++)
@@ -436,18 +443,22 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
       const guint8 *template_data = g_bytes_get_data (
         template_bytes, &template_size);
 
+      failed_template = i;
+      failure = "template does not unpack to one feature";
       if (template_size > GOODIX_MILAN_TEMPLATE_MAX_SIZE ||
           goodix_milan_template_unpack (
             template_data, template_size, unpacked) != 0 ||
           unpacked->feature_count != 1)
         goto out;
       element_sizes[i] = unpacked->feature_element_sizes[0];
+      failure = "feature element size out of range";
       if (element_sizes[i] < 55 ||
           element_sizes[i] > GOODIX_MILAN_TEMPLATE_MAX_SIZE - combined_capacity)
         goto out;
       element_copies[i] = g_memdup2 (
         unpacked->feature_elements[0], element_sizes[i]);
       elements[i] = element_copies[i];
+      failure = "feature element does not parse";
       mutable_antifakes[i] = goodix_milan_template_mutable_feature_antifake (
         element_copies[i], element_sizes[i]);
       if (!mutable_antifakes[i] ||
@@ -463,6 +474,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
         }
       else if (unpacked->metadata.sensor_type != metadata.sensor_type)
         {
+          failure = "sensor types differ";
           goto out;
         }
       combined_capacity += element_sizes[i];
@@ -480,6 +492,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
   memset (tail_state, 0xff, 200);
   for (guint i = 0; i < templates->len; i++)
     {
+      failed_template = i;
       goodix_milan_match_set_feature_scalar (
         element_copies[i], element_sizes[i], 1,
         (gint32) metadata.registration_count);
@@ -503,6 +516,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
       guint best_connected_prior = 0;
 
       current_view = feature_views[i];
+      failure = "feature records do not unpack";
       if (goodix_milan_feature_unpack_template_records (
             current_view.packed_records, current_view.record_count,
             current_view.fields.tagged_values[2], current_records, 150) != 0)
@@ -516,6 +530,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
           int32_t registration_coverage;
 
           prior_view = feature_views[prior];
+          failure = "feature records do not unpack";
           if (goodix_milan_feature_unpack_template_records (
                 prior_view.packed_records, prior_view.record_count,
                 prior_view.fields.tagged_values[2], prior_records, 150) != 0)
@@ -539,6 +554,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
             continue;
           int32_t expected_index = relation_matrix->row_bases[i] + prior;
 
+          failure = "relation index out of range";
           if (candidate.index != expected_index || expected_index < 1 ||
               expected_index > GOODIX_MILAN_TEMPLATE_RELATION_CAPACITY)
             goto out;
@@ -549,6 +565,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
             relation_matrix, feature_views
           };
 
+          failure = "relation overlap failed";
           if (goodix_enrollment_relation_overlap (
                 &context, i, prior,
                 &accepted_overlaps[prior]) != 0)
@@ -564,6 +581,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
             {
               gint32 pair_metrics[5];
 
+              failure = "anti-fake pair metrics failed";
               if (goodix_milan_antifake_pair_metrics (
                     prior_view.antifake, GOODIX_MILAN_ANTIFAKE_SIZE,
                     current_view.antifake, GOODIX_MILAN_ANTIFAKE_SIZE,
@@ -604,6 +622,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
               relation_matrix->reference_feature_index);
           int32_t current_to_reference[6];
 
+          failure = "reference relation missing";
           if (!direct || !reference_slot)
             goto out;
           if (best_connected_prior ==
@@ -639,6 +658,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
 
           for (guint prior = 0; prior < i; prior++)
             bridge_candidates[prior] = accepted_priors[prior] && !active[prior];
+          failure = "bridge to reference failed";
           for (guint prior = 0; prior < i; prior++)
             if (bridge_candidates[prior] && accepted_overlaps[prior] > 208 &&
                 goodix_enrollment_bridge_feature (
@@ -647,12 +667,15 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
         }
       metadata.registration_count += i;
     }
+  failed_template = templates->len;
+  failure = "relation matrix does not close";
   if (templates->len == GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT &&
       goodix_milan_relation_matrix_close (relation_matrix, active) < 0)
     goto out;
   for (guint i = 0; i < templates->len; i++)
     goodix_milan_match_set_feature_scalar (
       element_copies[i], element_sizes[i], 0, active[i] ? 1 : 0);
+  failure = "relations do not project or fit";
   if (goodix_milan_relation_matrix_project_reference_star (
         relation_matrix, relations, G_N_ELEMENTS (relations),
         &relation_count) != 0)
@@ -662,6 +685,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
     goto out;
   combined_capacity += relation_count * 45;
   combined = g_malloc (combined_capacity);
+  failure = "template does not pack";
   if (goodix_milan_template_pack (
         elements, element_sizes, templates->len, relations, relation_count,
         &metadata,
@@ -671,6 +695,7 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
   if (templates->len == GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT)
     {
       normalized = g_malloc (combined_capacity);
+      failure = "template does not normalize";
       if (goodix_milan_template_normalize (
             combined, combined_size, normalized, combined_capacity,
             &normalized_size) != 0)
@@ -685,6 +710,9 @@ goodix_milan_match_combine_templates (GPtrArray *templates)
     }
 
 out:
+  if (!result)
+    milan_dbg ("Milan combine templates failed at template %u: %s",
+               failed_template, failure);
   for (guint i = 0; i < GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY; i++)
     g_free (element_copies[i]);
   g_free (combined);
@@ -1134,6 +1162,7 @@ goodix_milan_enrollment_transaction_attempt (
   if (!tentative || !goodix_enrollment_transaction_insert (
         tentative, probe_template, result))
     {
+      milan_dbg ("Milan enrollment: sample does not insert");
       goodix_milan_enrollment_transaction_free (tentative);
       goodix_enrollment_policy_commit_non_rollback (bad_continue_count);
       return GOODIX_MILAN_ENROLLMENT_RETRY_REMOVE;
@@ -1144,6 +1173,7 @@ goodix_milan_enrollment_transaction_attempt (
     {
       if (!goodix_enrollment_transaction_delete_last (tentative))
         {
+          milan_dbg ("Milan enrollment: rolled-back sample does not delete");
           goodix_milan_enrollment_transaction_free (tentative);
           goodix_enrollment_policy_commit_non_rollback (bad_continue_count);
           return GOODIX_MILAN_ENROLLMENT_RETRY_REMOVE;
@@ -1177,11 +1207,15 @@ goodix_milan_enrollment_transaction_publish (
   guint8 *packed = NULL;
   guint8 *normalized = NULL;
   GBytes *result = NULL;
+  const char *failure = "feature does not pack or is too large";
 
   if (!transaction || transaction->feature_count == 0 ||
       transaction->feature_count > GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT ||
       transaction->matrix.feature_count != transaction->feature_count)
-    return NULL;
+    {
+      milan_dbg ("Milan enrollment publish: no transaction, or bad feature count");
+      return NULL;
+    }
   for (guint i = 0; i < transaction->feature_count; i++)
     {
       feature_bytes[i] = goodix_enrollment_feature_pack (
@@ -1193,12 +1227,14 @@ goodix_milan_enrollment_transaction_publish (
         goto out;
       capacity += element_sizes[i];
     }
+  failure = "relations do not project or fit";
   if (goodix_milan_relation_matrix_project_reference_star (
         &transaction->matrix, relations, G_N_ELEMENTS (relations),
         &relation_count) != 0 ||
       relation_count > (GOODIX_MILAN_TEMPLATE_MAX_SIZE - capacity) / 45)
     goto out;
   capacity += relation_count * 45;
+  failure = "out of memory";
   packed = g_try_malloc (capacity);
   if (!packed)
     goto out;
@@ -1214,6 +1250,7 @@ goodix_milan_enrollment_transaction_publish (
   metadata.graph_companion_f3 = transaction->graph_companion_f3;
   metadata.graph_companion_f4 = transaction->graph_companion_f4;
   metadata.graph_established = transaction->matrix.graph_established;
+  failure = "template does not pack";
   if (goodix_milan_template_pack (
         elements, element_sizes, transaction->feature_count, relations,
         relation_count, &metadata, transaction->tail_state,
@@ -1221,6 +1258,7 @@ goodix_milan_enrollment_transaction_publish (
     goto out;
   if (transaction->feature_count == GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT)
     {
+      failure = "out of memory, or template does not normalize";
       normalized = g_try_malloc (capacity);
       if (!normalized || goodix_milan_template_normalize (
             packed, packed_size, normalized, capacity, &normalized_size) != 0)
@@ -1235,6 +1273,8 @@ goodix_milan_enrollment_transaction_publish (
     }
 
 out:
+  if (!result)
+    milan_dbg ("Milan enrollment publish failed: %s", failure);
   for (guint i = 0; i < G_N_ELEMENTS (feature_bytes); i++)
     g_clear_pointer (&feature_bytes[i], g_bytes_unref);
   g_free (packed);
