@@ -67,6 +67,89 @@ test_flag (void)
   g_unsetenv ("GOODIX55B4_LIFT_CHECK");
 }
 
+static void
+test_quality_retry_low_no_match (void)
+{
+  guint left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+
+  /* Logged no-matches below the threshold. */
+  g_assert_true (goodix55b4_quality_retry (TRUE, GOODIX_MILAN_RUNTIME_NO_MATCH,
+                                           52, &left));
+  g_assert_cmpuint (left, ==, GOODIX55B4_QUALITY_RETRIES_PER_OPEN - 1);
+  g_assert_true (goodix55b4_quality_retry (TRUE, GOODIX_MILAN_RUNTIME_NO_MATCH,
+                                           GOODIX55B4_QUALITY_RETRY_BELOW - 1,
+                                           &left));
+  g_assert_cmpuint (left, ==, GOODIX55B4_QUALITY_RETRIES_PER_OPEN - 2);
+}
+
+static void
+test_quality_retry_threshold (void)
+{
+  guint left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+
+  /* At or above the threshold a no-match stays one. */
+  g_assert_false (goodix55b4_quality_retry (TRUE, GOODIX_MILAN_RUNTIME_NO_MATCH,
+                                            GOODIX55B4_QUALITY_RETRY_BELOW,
+                                            &left));
+  g_assert_false (goodix55b4_quality_retry (TRUE, GOODIX_MILAN_RUNTIME_NO_MATCH,
+                                            93, &left));
+  g_assert_cmpuint (left, ==, GOODIX55B4_QUALITY_RETRIES_PER_OPEN);
+}
+
+static void
+test_quality_retry_other_status (void)
+{
+  const GoodixMilanRuntimeStatus kept[] = {
+    GOODIX_MILAN_RUNTIME_MATCH, GOODIX_MILAN_RUNTIME_RETRY,
+    GOODIX_MILAN_RUNTIME_INVALID_DATA, GOODIX_MILAN_RUNTIME_CANCELLED,
+  };
+  guint left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+
+  /* A match on a poor image (one was logged at quality 39) is never
+   * turned into a retry, nor is anything but a no-match. */
+  for (guint i = 0; i < G_N_ELEMENTS (kept); i++)
+    g_assert_false (goodix55b4_quality_retry (TRUE, kept[i], 10, &left));
+  g_assert_cmpuint (left, ==, GOODIX55B4_QUALITY_RETRIES_PER_OPEN);
+}
+
+static void
+test_quality_retry_cap (void)
+{
+  guint left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+  guint retries = 0;
+
+  for (guint i = 0; i < 10; i++)
+    retries += goodix55b4_quality_retry (TRUE, GOODIX_MILAN_RUNTIME_NO_MATCH,
+                                         30, &left);
+  g_assert_cmpuint (retries, ==, GOODIX55B4_QUALITY_RETRIES_PER_OPEN);
+  g_assert_cmpuint (left, ==, 0);
+}
+
+static void
+test_quality_retry_disabled (void)
+{
+  guint left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+
+  g_assert_false (goodix55b4_quality_retry (FALSE, GOODIX_MILAN_RUNTIME_NO_MATCH,
+                                            30, &left));
+  g_assert_cmpuint (left, ==, GOODIX55B4_QUALITY_RETRIES_PER_OPEN);
+}
+
+static void
+test_quality_retry_flag (void)
+{
+  g_unsetenv ("GOODIX55B4_QUALITY_RETRY");
+  g_assert_true (goodix55b4_quality_retry_enabled ());
+  g_setenv ("GOODIX55B4_QUALITY_RETRY", "0", TRUE);
+  g_assert_false (goodix55b4_quality_retry_enabled ());
+  g_setenv ("GOODIX55B4_QUALITY_RETRY", "bogus", TRUE);
+  g_test_expect_message ("libfprint-goodix55b4", G_LOG_LEVEL_WARNING,
+                         "*unknown GOODIX55B4_QUALITY_RETRY 'bogus'*");
+  g_assert_true (goodix55b4_quality_retry_enabled ());
+  g_test_assert_expected_messages ();
+  g_unsetenv ("GOODIX55B4_QUALITY_RETRY");
+}
+
 static GoodixMilanRuntimeGalleryResult *
 result_new (guint index, gboolean valid, gboolean evaluated, gint32 score)
 {
@@ -169,6 +252,16 @@ main (int argc, char **argv)
   g_test_add_func ("/outcome/disabled-never-retries",
                    test_disabled_never_retries);
   g_test_add_func ("/outcome/flag", test_flag);
+  g_test_add_func ("/outcome/quality-retry/low-no-match",
+                   test_quality_retry_low_no_match);
+  g_test_add_func ("/outcome/quality-retry/threshold",
+                   test_quality_retry_threshold);
+  g_test_add_func ("/outcome/quality-retry/other-status",
+                   test_quality_retry_other_status);
+  g_test_add_func ("/outcome/quality-retry/cap", test_quality_retry_cap);
+  g_test_add_func ("/outcome/quality-retry/disabled",
+                   test_quality_retry_disabled);
+  g_test_add_func ("/outcome/quality-retry/flag", test_quality_retry_flag);
   g_test_add_func ("/outcome/best-score-no-match", test_best_score_no_match);
   g_test_add_func ("/outcome/best-score-skips-invalid",
                    test_best_score_skips_invalid);

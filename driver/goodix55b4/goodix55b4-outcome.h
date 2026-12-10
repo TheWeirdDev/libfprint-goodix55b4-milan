@@ -40,3 +40,30 @@ GError *goodix55b4_pressed_retry (gboolean enabled,
  * `out->score` (enroll, or an empty gallery). */
 gboolean goodix55b4_best_gallery_score (const GoodixMilanRuntimeOutput *out,
                                         gint32                         *score);
+
+/* A no-match on a poor image is more often a bad touch than a wrong finger.
+ * Of 255 attempts logged on one unit (2026-11-22..12-10), those with engine
+ * quality below 60 ended as no-match 59% of the time (17 of 29), those at
+ * 60 or above 6% (14 of 226). Such a no-match is reported as a retry, which
+ * does not use up one of pam_fprintd's tries. Matches are never changed.
+ *
+ * A retry gives another attempt, so this is capped per device open (one
+ * fprintd claim, i.e. one PAM conversation): at most
+ * GOODIX55B4_QUALITY_RETRIES_PER_OPEN extra attempts, all on poor images.
+ * In the reference dataset 14 of 120 impostor touches were below 60, and no
+ * impostor touch scored above -4 (a match needs > 0). */
+#define GOODIX55B4_QUALITY_RETRY_BELOW      (60)
+#define GOODIX55B4_QUALITY_RETRIES_PER_OPEN (2)
+
+/* Feature flag: GOODIX55B4_QUALITY_RETRY=0 reports every no-match as one.
+ * On by default. */
+gboolean goodix55b4_quality_retry_enabled (void);
+
+/* TRUE when this identify/verify result should be reported as a retry
+ * instead of a no-match: enabled, status NO_MATCH, quality below
+ * GOODIX55B4_QUALITY_RETRY_BELOW and *retries_left > 0, which it then
+ * decrements. */
+gboolean goodix55b4_quality_retry (gboolean                 enabled,
+                                   GoodixMilanRuntimeStatus status,
+                                   gint                     quality,
+                                   guint                   *retries_left);
