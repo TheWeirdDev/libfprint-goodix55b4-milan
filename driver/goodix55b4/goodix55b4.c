@@ -59,6 +59,8 @@ struct _FpiDeviceGoodix55b4
   gboolean           setup_stale;
   gboolean           baseline_check;   /* GOODIX55B4_BASELINE_CHECK, per open */
   gboolean           lift_check;       /* GOODIX55B4_LIFT_CHECK, per open */
+  gboolean           quality_retry;    /* GOODIX55B4_QUALITY_RETRY, per open */
+  guint              quality_retries_left; /* this open (goodix55b4-outcome.h) */
   gboolean           have_baseline_ref;
   Goodix55b4Baseline baseline_ref;     /* last clear FDT reading of this unit */
   Goodix55b4Writer  *baseline_writer;  /* writes baseline_ref, per open */
@@ -894,6 +896,11 @@ dev_open (FpDevice *dev)
   if (!self->lift_check)
     fp_warn ("GOODIX55B4_LIFT_CHECK=0: frames read after the lift go to "
              "the engine");
+  self->quality_retry = goodix55b4_quality_retry_enabled ();
+  self->quality_retries_left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+  if (!self->quality_retry)
+    fp_warn ("GOODIX55B4_QUALITY_RETRY=0: no-matches on poor images are "
+             "reported as no-matches");
   baseline_open (self);
   activate_start (dev);
 }
@@ -1612,6 +1619,15 @@ match_engine_done (FpDevice *dev, GoodixMilanRuntimeOutput *out, GError *error)
 
   if (out->status == GOODIX_MILAN_RUNTIME_MATCH)
     study_store (self, out, keys, templates);
+
+  if (goodix55b4_quality_retry (self->quality_retry, out->status, out->quality,
+                                &self->quality_retries_left))
+    {
+      fp_info ("no match on a poor image (quality %d < %d), asking for "
+               "another touch (%u left this open)", out->quality,
+               GOODIX55B4_QUALITY_RETRY_BELOW, self->quality_retries_left);
+      out->status = GOODIX_MILAN_RUNTIME_RETRY;
+    }
 
   if (out->status == GOODIX_MILAN_RUNTIME_RETRY)
     {

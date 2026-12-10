@@ -13,15 +13,42 @@
 
 #include "drivers_api.h"
 
-gboolean
-goodix55b4_lift_check_enabled (void)
+static gboolean
+flag_enabled (const char *name)
 {
-  const char *v = g_getenv ("GOODIX55B4_LIFT_CHECK");
+  const char *v = g_getenv (name);
 
   if (g_strcmp0 (v, "0") == 0)
     return FALSE;
   if (v && *v && g_strcmp0 (v, "1") != 0)
-    fp_warn ("unknown GOODIX55B4_LIFT_CHECK '%s', keeping the check on", v);
+    fp_warn ("unknown %s '%s', keeping the check on", name, v);
+  return TRUE;
+}
+
+gboolean
+goodix55b4_lift_check_enabled (void)
+{
+  return flag_enabled ("GOODIX55B4_LIFT_CHECK");
+}
+
+gboolean
+goodix55b4_quality_retry_enabled (void)
+{
+  return flag_enabled ("GOODIX55B4_QUALITY_RETRY");
+}
+
+gboolean
+goodix55b4_quality_retry (gboolean                 enabled,
+                          GoodixMilanRuntimeStatus status,
+                          gint                     quality,
+                          guint                   *retries_left)
+{
+  g_return_val_if_fail (retries_left != NULL, FALSE);
+
+  if (!enabled || status != GOODIX_MILAN_RUNTIME_NO_MATCH ||
+      quality >= GOODIX55B4_QUALITY_RETRY_BELOW || *retries_left == 0)
+    return FALSE;
+  (*retries_left)--;
   return TRUE;
 }
 

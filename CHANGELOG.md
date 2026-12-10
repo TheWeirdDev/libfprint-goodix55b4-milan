@@ -3,6 +3,16 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
+## Unreleased
+
+- A rejected touch with a poor image (engine quality below 60) now gets a
+  "try again" retry instead of a no-match, for up to two such touches per
+  PAM conversation. In use, about 6 in 10 touches below that quality were
+  rejected, against 6 in 100 above it, so these rejections were mostly bad
+  touches that used up one of PAM's tries. Matches are never changed, and
+  the limit of two keeps the number of attempts bounded.
+  `GOODIX55B4_QUALITY_RETRY=0` turns this off.
+
 ## v1.94.100.m10 - 2026-12-11
 
 - A touch where the finger left the sensor before the image was read (a
