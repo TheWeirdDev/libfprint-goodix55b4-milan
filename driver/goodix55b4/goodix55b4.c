@@ -23,6 +23,7 @@
 #include "goodix55b4-calib.h"
 #include "goodix55b4-secrets.h"
 #include "goodix55b4-enroll.h"
+#include "goodix55b4-outcome.h"
 #include "goodix55b4-state.h"
 #include "goodix55b4-study.h"
 #include "milan/match/match.h"
@@ -57,6 +58,7 @@ struct _FpiDeviceGoodix55b4
    * `setup` is NULL until a clear reading lets a scan capture it. */
   gboolean           setup_stale;
   gboolean           baseline_check;   /* GOODIX55B4_BASELINE_CHECK, per open */
+  gboolean           lift_check;       /* GOODIX55B4_LIFT_CHECK, per open */
   gboolean           have_baseline_ref;
   Goodix55b4Baseline baseline_ref;     /* last clear FDT reading of this unit */
   Goodix55b4Writer  *baseline_writer;  /* writes baseline_ref, per open */
@@ -888,6 +890,10 @@ dev_open (FpDevice *dev)
   self->clear_tries = 0;
   self->bad_images = 0;
   self->usb_reset_tried = FALSE;
+  self->lift_check = goodix55b4_lift_check_enabled ();
+  if (!self->lift_check)
+    fp_warn ("GOODIX55B4_LIFT_CHECK=0: frames read after the lift go to "
+             "the engine");
   baseline_open (self);
   activate_start (dev);
 }
@@ -1102,6 +1108,21 @@ scan_pressed_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
       /* Finger already gone: this reading is a fresh baseline. */
       memcpy (self->fdt_down, r.values, sizeof (self->fdt_down));
       self->finger_on = FALSE;
+    }
+
+  /* No channel touched any more: the image was read after the lift
+   * (goodix55b4-outcome.h). Capture keeps the frame for diagnostics. */
+  if (fpi_device_get_current_action (dev) != FPI_DEVICE_ACTION_CAPTURE)
+    {
+      GError *retry = goodix55b4_pressed_retry (self->lift_check, r.touch);
+
+      if (retry)
+        {
+          fp_info ("finger lifted before the image was read (irq 0x%04x), "
+                   "asking for another touch", r.irq);
+          fpi_ssm_mark_failed (ssm, retry);
+          return;
+        }
     }
   fpi_ssm_next_state (ssm);
 }
@@ -1321,10 +1342,14 @@ engine_task_done (GObject *source, GAsyncResult *res, gpointer user_data)
 
   if (out && out->action_epoch == self->epoch)
     {
+      gint32 score = out->score;
+
+      /* For a no-match, out->score is the last entry's, not the best. */
+      goodix55b4_best_gallery_score (out, &score);
       goodix55b4_state_apply_output (self->engine, out);
       engine_state_save (self);
       fp_dbg ("engine: status %d score %d winner %d quality %d coverage %d%s%s",
-              out->status, out->score,
+              out->status, score,
               out->status == GOODIX_MILAN_RUNTIME_MATCH ? (int) out->winner_index : -1,
               out->quality, out->coverage, out->error ? " error: " : "",
               out->error ? out->error->message : "");

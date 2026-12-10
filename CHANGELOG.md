@@ -18,6 +18,16 @@ as a GitHub release with its section below as the release notes.
 - The debug log now names the step that failed when enrollment, template
   updates after a match, template normalization, image preprocessing or
   feature extraction fail.
+- A touch where the finger left the sensor before the image was read (a
+  brush, or a tap too short for the sensor) now gets a "touch too short"
+  retry instead of a no-match. Before, such a touch was matched against a
+  near-empty image, rejected, and used up one of PAM's tries.
+  `GOODIX55B4_LIFT_CHECK=0` turns this off.
+- For a rejected touch, the `engine:` debug log line now shows the best
+  score over the enrolled fingers. Before, it showed the score of the last
+  finger tried.
+- A command reply with a bad checksum is now logged as a warning. It is
+  still accepted, as before.
 
 ## v1.94.100.m9 - 2026-11-28
 

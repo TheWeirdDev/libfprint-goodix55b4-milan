@@ -300,6 +300,9 @@ Set like `GOODIX55B4_STUDY_POLICY` above (for fprintd, with
 
 - `GOODIX55B4_BASELINE_CHECK=0`: turn off the finger-on-at-open check above
   and rely on the sensor's touch flags alone, as before v1.94.100.m9.
+- `GOODIX55B4_LIFT_CHECK=0`: match images even when the finger had already
+  left the sensor as the image was read. By default such a touch gets a
+  "touch too short" retry, which does not use up one of PAM's tries.
 
 - `GOODIX55B4_LAX_CHECKSUM=1`: accept USB packs with a bad header checksum and
   images whose CRC does not match. By default such data is dropped (packs) or
