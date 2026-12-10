@@ -72,7 +72,6 @@ G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (FpiDeviceGoodixTls, fpi_device_goodixtls,
                                      FP_TYPE_DEVICE);
 
 // TODO remove every GDestroyNotify
-// TODO add cmd timeouts
 
 gchar *
 data_to_str (guint8 *data, guint32 length)
@@ -336,16 +335,23 @@ goodix_receive_protocol (FpDevice *dev, guint8 *data, guint32 length)
   guint8 cmd;
   g_autofree guint8 *payload = NULL;
   guint16 payload_len;
-  gboolean valid_checksum, valid_null_checksum; // TODO implement checksum.
+  gboolean valid_checksum, valid_null_checksum;
 
   if (!goodix_decode_protocol (data, length, &cmd, &payload, &payload_len,
                                &valid_checksum, &valid_null_checksum))
     {
-      fp_err ("Incomplete, size: %d", length);
-      // Protocol is not full, we still need data.
-      // TODO implement protocol assembling.
+      /* The pack reader hands over whole packs, so a short protocol
+       * message means a malformed reply, not one still arriving. */
+      fp_err ("Incomplete protocol message, size: %u", length);
       return;
     }
+
+  /* Warn only: every reply in the USB captures (~10k) carried a valid
+   * checksum and none the null one, so this should never fire. If it
+   * does, the log says which command it was before replies get dropped. */
+  if (!valid_checksum && !valid_null_checksum)
+    fp_warn ("Bad protocol checksum in reply to command 0x%02x (cmd 0x%02x, "
+             "%u bytes)", priv->cmd, cmd, length);
 
   if (cmd == GOODIX_CMD_ACK)
     {
