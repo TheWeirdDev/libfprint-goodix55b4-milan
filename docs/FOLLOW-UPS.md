@@ -31,19 +31,46 @@ positions are stable through study.
 
 ## Larger
 
-### Review the Milan engine
-`driver/goodix55b4/milan/` (~25k lines, vendored from goodix53x5) was only
-sampled for memory safety in the template parsing paths
-(`template/codec.c`, `print.c`), which looked careful. Its behaviour is
-covered end to end by the real-frame suite, but not reviewed line by line.
-Start with code that handles data from disk or the sensor:
-`template/`, `preprocess/`, `feature/extraction.c`, then `match/`.
+### Finish the Milan review
+`driver/goodix55b4/milan/` was reviewed on 2026-12-06 except
+`preprocess/classification.c` and `debug-hooks.c`, which were only
+skimmed. Before changing anything there, read the Milan note below.
+
+### Native fixtures for a template without a graph
+The upstream `tests/native-*` fixtures all start from a template with a
+graph. A synthetic match → study fixture on a gallery with no graph
+(append path, shifted probe) would pin the case below where the matcher
+returns identity. Generate it the way upstream does: synthetic inputs only,
+and keep the DLL itself out of the repository.
 
 ### Review the Python tools
 `tools/capture_dataset_55b4.py` and `tools/gx_tls.py` were only read as
 references for the protocol, not reviewed.
 
 ## Notes for whoever picks these up
+- Milan code that looks wrong but matches the DLL: do not "fix" it, or the
+  engine stops matching the DLL byte for byte. Checked on 2026-12-06 against
+  `GoodixEngineAdapter.dll` 2.0.310.900 (the build the upstream fixtures
+  use), with probes under Wine and a Ghidra decompile:
+  - `template/codec.c` packs orientation -32768 as 0 (a 180° flip). So does
+    native `templatePack`, for every value tested.
+  - `enrollment/propagation.c` `propagate_lower` chains paths as
+    `compose (route, path)`, not `compose (path, route)`. Native
+    `FUN_1800411f0` uses the same order.
+  - `feature/materialization.c` takes the vertical boundary class before
+    rounding y; `codec.c` unpack takes it after. The native materializer
+    (`FUN_180049b90`) and unpacker (`FUN_18003d6c0`) do the same.
+  - `match/selection.c` `block_candidate` tests the raw
+    `comparison_metrics[4]` and sums `adjusted_detail`. Native
+    `FUN_180055a40` does the same.
+  - For a template with no graph, `relations.c` returns identity as the
+    reference relation. It is never stored: the matched feature is always
+    in the retained evidence, and `study_append` overwrites the identity
+    with the real transform. The output is byte-identical to the DLL's.
+  - Also checked and left alone: the broken-pixel filter in
+    `feature/extraction.c` checks only x, but refinement keeps y in the
+    frame. A RETRY_CENTER rollback keeps relations the removed sample
+    created; they stay valid, and that sample is never the reference.
 - Build and test: `scripts/build-local.sh`, `scripts/run-tests.sh`
   (`GOODIX55B4_DATASET=~/55b4-set` adds the real-frame suite, ~3 min under
   ASan), `scripts/run-tsan.sh`.

@@ -12,6 +12,7 @@
  * Native owner FUN_180055a40 is dispatched by FUN_18005edb0 and FUN_18005d330. */
 
 #include "milan/milan.h"
+#include "milan/log-private.h"
 #include "milan/print.h"
 #include "milan/private.h"
 #include "milan/template/codec-private.h"
@@ -1852,8 +1853,14 @@ milan_match_finalize (MilanMatchFinalizationContext *context)
 
   if (context->enrolled->metadata.sensor_type == GOODIX_MILAN_PRINT_SENSOR_TYPE)
     {
+      /* fallback_by_feature holds the profile-9 limit; the entry guard
+       * already rejects larger templates, this keeps the loop in bounds. */
+      size_t fallback_feature_count =
+        MIN (context->enrolled->feature_count,
+             (size_t) GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT);
+
       for (size_t feature_index = 0;
-           feature_index < context->enrolled->feature_count; feature_index++)
+           feature_index < fallback_feature_count; feature_index++)
         {
           const GoodixMilanMatchFallbackWorkspace *workspace =
             context->fallback_by_feature[feature_index];
@@ -1870,22 +1877,38 @@ milan_match_finalize (MilanMatchFinalizationContext *context)
           int32_t transform_classifier;
           const GoodixMilanFeatureRecord *records;
 
-          if (!workspace || !workspace->enabled || workspace->pair_count < 3 ||
-              workspace->feature < 0 ||
-              (size_t) workspace->feature >= context->enrolled->feature_count ||
-              goodix_milan_template_parse_feature_element (
+          if (!workspace || !workspace->enabled || workspace->pair_count < 3)
+            continue;
+          if (workspace->feature < 0 ||
+              (size_t) workspace->feature >= context->enrolled->feature_count)
+            {
+              milan_dbg ("Milan fallback: skipping workspace %zu: feature %d "
+                         "outside the template", feature_index,
+                         workspace->feature);
+              continue;
+            }
+          if (goodix_milan_template_parse_feature_element (
                 context->enrolled->feature_elements[workspace->feature],
                 context->enrolled->feature_element_sizes[workspace->feature],
                 &feature) != 0 ||
               feature.record_count == 0 || feature.record_count > 150)
-            continue;
+            {
+              milan_dbg ("Milan fallback: skipping feature %d: element does "
+                         "not parse", workspace->feature);
+              continue;
+            }
           if (context->input->live_records &&
               context->input->live_records[workspace->feature])
             {
               if (!context->input->live_record_counts ||
                   context->input->live_record_counts[workspace->feature] !=
                   feature.record_count)
-                continue;
+                {
+                  milan_dbg ("Milan fallback: skipping feature %d: live "
+                             "records disagree with the template",
+                             workspace->feature);
+                  continue;
+                }
               records = context->input->live_records[workspace->feature];
             }
           else
@@ -1894,7 +1917,11 @@ milan_match_finalize (MilanMatchFinalizationContext *context)
                     feature.packed_records, feature.record_count,
                     (size_t) feature.fields.tagged_values[2],
                     context->record_storage, 150) != 0)
-                continue;
+                {
+                  milan_dbg ("Milan fallback: skipping feature %d: records "
+                             "do not unpack", workspace->feature);
+                  continue;
+                }
               records = context->record_storage;
             }
           if (goodix_milan_filter_recognition_pairs (
@@ -1918,7 +1945,11 @@ milan_match_finalize (MilanMatchFinalizationContext *context)
                 &feature, context->input->probe_feature, transform, &overlap,
                 &coverage, &detail, low_metrics,
                 (int32_t) filtered_count) != 0)
-            continue;
+            {
+              milan_dbg ("Milan fallback: skipping feature %d: overlap "
+                         "metrics failed", workspace->feature);
+              continue;
+            }
           goodix_milan_match_affine_details (
             transform, &average_scale, &absolute_dot_q16);
           int32_t accumulated = goodix_milan_match_fallback_consider (
@@ -2199,10 +2230,29 @@ milan_match_prepared_probe (
 #endif
   enrolled = malloc (sizeof (*enrolled));
   enrolled_records_storage = malloc (150 * sizeof (*enrolled_records_storage));
-  if (!enrolled || !enrolled_records_storage ||
-      goodix_milan_template_unpack (
+  if (!enrolled || !enrolled_records_storage)
+    {
+      milan_warn ("Milan match: out of memory for the enrolled template");
+      goto out;
+    }
+  if (goodix_milan_template_unpack (
         enrolled_template, enrolled_template_size, enrolled) != 0)
-    goto out;
+    {
+      milan_dbg ("Milan match: enrolled template does not unpack");
+      goto out;
+    }
+  /* The codec accepts up to GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY features,
+   * but every per-feature table below holds the profile-9 limit. Enrollment
+   * never writes more, so a larger template is corrupt: reject it before any
+   * table is indexed by a feature number. */
+  if (enrolled->feature_count > GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT)
+    {
+      milan_warn ("Milan match: enrolled template has %zu features, "
+                  "more than the supported %d",
+                  enrolled->feature_count,
+                  GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT);
+      goto out;
+    }
   matcher_policy.configuration[GOODIX_MILAN_POLICY_CONFIG_SUBTYPE] =
     (int32_t) enrolled->metadata.sensor_type;
   if (enrolled->metadata.sensor_type == GOODIX_MILAN_PRINT_SENSOR_TYPE)
@@ -2265,7 +2315,13 @@ milan_match_prepared_probe (
 
       if (order_index >= GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT ||
           feature_index >= GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT)
-        goto out;
+        {
+          milan_warn ("Milan match: match order %zu names feature %zu, "
+                      "outside the %d supported features",
+                      order_index, feature_index,
+                      GOODIX_MILAN_PROFILE9_ACTIVE_FEATURE_LIMIT);
+          goto out;
+        }
       rescue_order[order_index] = (int32_t) feature_index;
       rescue_order_count = order_index + 1;
 
@@ -2280,13 +2336,27 @@ milan_match_prepared_probe (
 #endif
       size_t enrolled_partition_count;
 
-      if (feature_index >= enrolled->feature_count ||
-          goodix_milan_template_parse_feature_element (
+      if (feature_index >= enrolled->feature_count)
+        {
+          milan_dbg ("Milan match: skipping order %zu: feature %zu is past "
+                     "the template's %zu features",
+                     order_index, feature_index, enrolled->feature_count);
+          continue;
+        }
+      if (goodix_milan_template_parse_feature_element (
             enrolled->feature_elements[feature_index],
             enrolled->feature_element_sizes[feature_index], &feature) != 0)
-        continue;
+        {
+          milan_dbg ("Milan match: skipping feature %zu: element does not "
+                     "parse", feature_index);
+          continue;
+        }
       if (feature.record_count == 0 || feature.record_count > 150)
-        continue;
+        {
+          milan_dbg ("Milan match: skipping feature %zu: %zu records",
+                     feature_index, feature.record_count);
+          continue;
+        }
       if (enrolled->metadata.sensor_type == GOODIX_MILAN_PRINT_SENSOR_TYPE)
         {
           if (goodix_milan_match_candidate_skip_pre_primary (
@@ -2321,7 +2391,12 @@ milan_match_prepared_probe (
           if (!live_record_counts || !live_partition_counts ||
               live_record_counts[feature_index] != feature.record_count ||
               live_partition_counts[feature_index] > feature.record_count)
-            continue;
+            {
+              milan_dbg ("Milan match: skipping feature %zu: live records "
+                         "disagree with the template's %zu records",
+                         feature_index, feature.record_count);
+              continue;
+            }
           enrolled_records = live_records[feature_index];
           enrolled_partition_count = live_partition_counts[feature_index];
         }
@@ -2329,14 +2404,24 @@ milan_match_prepared_probe (
         {
           if (feature.fields.tagged_values[2] < 0 ||
               (size_t) feature.fields.tagged_values[2] > feature.record_count)
-            continue;
+            {
+              milan_dbg ("Milan match: skipping feature %zu: partition %d "
+                         "outside %zu records", feature_index,
+                         feature.fields.tagged_values[2],
+                         feature.record_count);
+              continue;
+            }
           enrolled_partition_count =
             (size_t) feature.fields.tagged_values[2];
           if (goodix_milan_feature_unpack_template_records (
                 feature.packed_records, feature.record_count,
                 enrolled_partition_count,
                 enrolled_records_storage, 150) != 0)
-            continue;
+            {
+              milan_dbg ("Milan match: skipping feature %zu: records do not "
+                         "unpack", feature_index);
+              continue;
+            }
           enrolled_records = enrolled_records_storage;
         }
       if (enrolled->metadata.sensor_type != GOODIX_MILAN_PRINT_SENSOR_TYPE)
@@ -2406,7 +2491,11 @@ milan_match_prepared_probe (
 
       if (milan_match_build_feature_candidate (
             &feature_context, &feature_result) != 0)
-        continue;
+        {
+          milan_dbg ("Milan match: feature %zu gave no candidate",
+                     feature_index);
+          continue;
+        }
 
       int publish_status = milan_match_publish_feature_candidate (
         enrolled, &feature, probe_antifake,

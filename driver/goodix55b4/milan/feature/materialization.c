@@ -9,6 +9,7 @@
  */
 
 #include "milan/feature/feature.h"
+#include "milan/log-private.h"
 #include "milan/private.h"
 
 #include <stdint.h>
@@ -180,7 +181,7 @@ feature_materialize_candidate (const uint8_t                  *feature_source,
   };
 }
 
-size_t
+int
 goodix_milan_feature_collect_materialized (
   const uint8_t            *feature_source,
   const uint16_t           *scales,
@@ -191,16 +192,33 @@ goodix_milan_feature_collect_materialized (
   GoodixMilanFeatureRecord *records,
   GoodixMilanFeatureRank   *ranks,
   GoodixMilanFeatureAux    *auxiliary,
-  size_t                    capacity)
+  size_t                    capacity,
+  size_t                   *count)
 {
   size_t cursor[3] = FEATURE_EXTREMA_CURSOR_INIT;
   GoodixMilanFeatureExtremum extremum;
-  uint8_t *visited = calloc (rows * columns, 1);
-  size_t count = 0;
+  uint8_t *visited;
+  size_t collected = 0;
 
+  if (!count)
+    {
+      milan_dbg ("Milan extraction: missing count argument");
+      return -1;
+    }
+  *count = 0;
+  if (columns != 0 && rows > SIZE_MAX / columns)
+    {
+      milan_dbg ("Milan extraction: %zu x %zu frame is too large",
+                 rows, columns);
+      return -1;
+    }
+  visited = calloc (rows * columns, 1);
   if (!visited)
-    return 0;
-  while (count < capacity &&
+    {
+      milan_warn ("Milan extraction: out of memory collecting features");
+      return -1;
+    }
+  while (collected < capacity &&
          feature_next_extremum (scales, rows, columns, cursor, &extremum))
     {
       GoodixMilanFeatureCandidate candidate = {
@@ -217,12 +235,14 @@ goodix_milan_feature_collect_materialized (
         continue;
       feature_materialize_candidate (
         feature_source, magnitude, orientation, rows, columns, &candidate,
-        count, &records[count], &ranks[count], &auxiliary[count]);
+        collected, &records[collected], &ranks[collected],
+        &auxiliary[collected]);
       visited[pixel] = 1;
-      count++;
+      collected++;
     }
   free (visited);
-  return count;
+  *count = collected;
+  return 0;
 }
 
 static void

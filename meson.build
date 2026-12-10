@@ -38,9 +38,15 @@ driver = static_library('goodix55b4',
   dependencies: deps,
 )
 
+asan_options = 'detect_leaks=1:abort_on_error=1'
 test_env = environment()
-test_env.set('ASAN_OPTIONS', 'detect_leaks=1:abort_on_error=1')
+test_env.set('ASAN_OPTIONS', asan_options)
 test_env.set('UBSAN_OPTIONS', 'print_stacktrace=1:halt_on_error=1')
+# The engine suite simulates out-of-memory with an impossible allocation,
+# which must return NULL rather than abort.
+oom_test_env = environment()
+oom_test_env.set('ASAN_OPTIONS', asan_options + ':allocator_may_return_null=1')
+oom_test_env.set('UBSAN_OPTIONS', 'print_stacktrace=1:halt_on_error=1')
 # Real frames are personal data and stay outside the repository.
 dataset = get_option('dataset')
 if dataset != ''
@@ -49,8 +55,10 @@ endif
 
 foreach t : ['goodixtls', 'goodix-proto', 'goodix55b4-calib',
              'goodix55b4-baseline', 'goodix55b4-firmware', 'goodix55b4-secrets',
+             'goodix55b4-outcome',
              'goodix55b4-state', 'goodix55b4-study', 'goodix55b4-writer',
-             'goodix55b4-dataset']
+             'goodix55b4-dataset', 'goodix55b4-milan-match',
+             'goodix55b4-milan-engine']
   exe = executable('test-' + t, 'tests/test-' + t + '.c',
     c_args: goodix55b4_cflags + lf_inc + ['-Werror'],
     link_with: driver,
@@ -58,7 +66,8 @@ foreach t : ['goodixtls', 'goodix-proto', 'goodix55b4-calib',
     build_rpath: lf_build / 'libfprint',
   )
   # The dataset suite runs the engine on real frames: slow under ASan.
-  test(t, exe, env: test_env, protocol: 'tap',
+  test(t, exe, env: t == 'goodix55b4-milan-engine' ? oom_test_env : test_env,
+       protocol: 'tap',
        timeout: t == 'goodix55b4-dataset' ? 1800 : 30)
 endforeach
 

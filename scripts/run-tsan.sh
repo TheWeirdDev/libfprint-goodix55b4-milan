@@ -23,9 +23,10 @@ NO_ASLR=()
 if command -v setarch > /dev/null && setarch "$(uname -m)" -R true 2> /dev/null; then
     NO_ASLR=(setarch "$(uname -m)" -R)
 fi
-# Everything but the device layer, which needs libfprint internals.
+# Everything but the device layer and the modules using libfprint symbols
+# (goodix55b4-outcome: FP_DEVICE_RETRY).
 mapfile -t SRCS < <(cd "$DRV" && ls ./*.c milan/*.c milan/*/*.c |
-    grep -vE '^\./(goodix|goodix_cmd|goodix55b4|goodixtls)\.c$' | sed "s|^|$DRV/|")
+    grep -vE '^\./(goodix|goodix_cmd|goodix55b4|goodix55b4-outcome|goodixtls)\.c$' | sed "s|^|$DRV/|")
 read -ra CFLAGS <<< "$(pkg-config --cflags glib-2.0 gio-2.0 gusb)"
 read -ra LIBS <<< "$(pkg-config --libs glib-2.0 gio-2.0 libdeflate)"
 # One compiler call per suite: several sources share a basename (mask.c,

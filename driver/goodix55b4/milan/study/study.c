@@ -16,6 +16,7 @@
 #include "milan/study/order.h"
 #include "milan/study/policy.h"
 #include "milan/relations.h"
+#include "milan/log-private.h"
 
 #include <limits.h>
 #include <stdint.h>
@@ -494,31 +495,50 @@ goodix_milan_study_append (
   GoodixMilanFeatureView matched_feature_view;
   GoodixMilanAntifakeBlob *new_antifake;
   int graph_was_established;
+  const char *failure = "out of memory";
   int result = -1;
 
   if (!current_template || !probe_template || !relation_values ||
       !live_overlap_counts || !packed || !packed_size)
-    return -1;
+    {
+      milan_dbg ("Milan study append: missing argument");
+      return -1;
+    }
   current = malloc (sizeof(*current));
   probe = malloc (sizeof(*probe));
   relation_matrix = malloc (sizeof(*relation_matrix));
-  if (!current || !probe || !relation_matrix ||
-      goodix_milan_template_unpack (
-        current_template, current_template_size, current) != 0 ||
-      goodix_milan_template_unpack (
-        probe_template, probe_template_size, probe) != 0 ||
-      probe->feature_count != 1 || probe->relation_count != 0 ||
-      current->feature_count >= current->metadata.maximum_features ||
-      current->feature_count >= GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY ||
-      relation_values[0] != 0 ||
-      matched_feature_index >= current->feature_count ||
-      current->metadata.registration_count >
+  if (!current || !probe || !relation_matrix)
+    goto out;
+  failure = "current template does not unpack";
+  if (goodix_milan_template_unpack (
+        current_template, current_template_size, current) != 0)
+    goto out;
+  failure = "probe template does not unpack";
+  if (goodix_milan_template_unpack (
+        probe_template, probe_template_size, probe) != 0)
+    goto out;
+  failure = "probe is not a single-feature template";
+  if (probe->feature_count != 1 || probe->relation_count != 0)
+    goto out;
+  failure = "current template is full";
+  if (current->feature_count >= current->metadata.maximum_features ||
+      current->feature_count >= GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY)
+    goto out;
+  failure = "invalid relation or matched feature index";
+  if (relation_values[0] != 0 ||
+      matched_feature_index >= current->feature_count)
+    goto out;
+  failure = "registration count overflows";
+  if (current->metadata.registration_count >
         UINT32_MAX - current->feature_count ||
       current->feature_count > INT32_MAX ||
-      current->metadata.registration_count > INT32_MAX ||
-      milan_study_build_relation_matrix (current, relation_matrix) != 0)
+      current->metadata.registration_count > INT32_MAX)
+    goto out;
+  failure = "relation matrix does not build";
+  if (milan_study_build_relation_matrix (current, relation_matrix) != 0)
     goto out;
   graph_was_established = relation_matrix->graph_established;
+  failure = "retained evidence does not refresh";
   if (apply_dispatcher_prepass && retained_count > 0 && retained_flag == 1 &&
       milan_study_refresh_retained (
         current, relation_matrix, retained_feature_indices,
@@ -534,6 +554,7 @@ goodix_milan_study_append (
   int32_t matched_study_count;
   int32_t matched_active;
 
+  failure = "matched or probe feature does not parse";
   new_feature = milan_copy_study_append_feature (
     probe->feature_elements[0], probe->feature_element_sizes[0],
     &new_feature_size);
@@ -567,6 +588,7 @@ goodix_milan_study_append (
     { 0xbd, 0 },
     { 0xbe, matched_study_count },
   };
+  failure = "feature scalar does not patch";
   for (size_t i = 0; i < sizeof(scalar_patches) / sizeof(scalar_patches[0]);
        i++)
     if (goodix_milan_template_patch_feature_scalar (
@@ -575,6 +597,7 @@ goodix_milan_study_append (
       goto out;
 
   const size_t old_feature_count = current->feature_count;
+  failure = "relation row does not append";
   if (goodix_milan_relation_matrix_append_row (
         relation_matrix, (int32_t) current->metadata.registration_count) != 0)
     goto out;
@@ -584,6 +607,7 @@ goodix_milan_study_append (
   live_overlap_counts[old_feature_count] = 0;
   current->metadata.registration_count += (uint32_t) old_feature_count;
 
+  failure = "graph does not establish";
   if (!graph_was_established)
     {
       if (!feature_copies[matched_feature_index])
@@ -607,10 +631,12 @@ goodix_milan_study_append (
       current->metadata.graph_reference_index = (int32_t) matched_feature_index;
       current->metadata.graph_established = 1;
     }
+  failure = "reference relation does not store";
   if ((!graph_was_established || matched_active == 1) &&
       goodix_milan_relation_matrix_store_reference (
         relation_matrix, old_feature_count, relation_values + 1) != 0)
     goto out;
+  failure = "retained evidence does not refresh";
   if (!graph_was_established && retained_count != 0 &&
       milan_study_refresh_retained (
         current, relation_matrix, retained_feature_indices,
@@ -624,6 +650,7 @@ goodix_milan_study_append (
 
   goodix_milan_template_write_u32 (current->tail_state + old_feature_count * 4,
                    (uint32_t) old_feature_count);
+  failure = "study order, relations or normalization failed";
   if ((finalize_study && milan_finalize_template_study_order (current) != 0) ||
       milan_study_project_relations (current, relation_matrix) != 0 ||
       (current->metadata.sensor_type == GOODIX_MILAN_PRINT_SENSOR_TYPE &&
@@ -638,6 +665,7 @@ goodix_milan_study_append (
     goodix_milan_template_write_u32 (current->tail_state + 0x50c, append_count + 1);
   goodix_milan_template_write_u32 (current->tail_state + 0x514, study_count + 1);
 
+  failure = "template does not pack";
   result = goodix_milan_template_pack (
     current->feature_elements, current->feature_element_sizes,
     current->feature_count, current->relations, current->relation_count,
@@ -645,6 +673,8 @@ goodix_milan_study_append (
     packed, packed_capacity, packed_size);
 
 out:
+  if (result != 0)
+    milan_dbg ("Milan study append failed: %s", failure);
   for (size_t i = 0; i < GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY; i++)
     {
       free (normalization_copies[i]);
@@ -811,12 +841,16 @@ goodix_milan_study_replace (
   GoodixMilanStudyPolicyInput policy_input;
   GoodixMilanStudyPolicyResult policy_result;
   size_t replacement_index = SIZE_MAX;
+  const char *failure = "out of memory";
   int result = -1;
 
   if (!current_template || !probe_template || !relation_values ||
       !live_overlap_counts || !packed || !packed_size || !action_code ||
       !primary_transform)
-    return -1;
+    {
+      milan_dbg ("Milan study replace: missing argument");
+      return -1;
+    }
   *packed_size = 0;
   *action_code = GOODIX_MILAN_STUDY_ACTION_NONE;
   if (selected_feature_index)
@@ -824,17 +858,30 @@ goodix_milan_study_replace (
   current = malloc (sizeof(*current));
   probe = malloc (sizeof(*probe));
   relation_matrix = malloc (sizeof(*relation_matrix));
-  if (!current || !probe || !relation_matrix ||
-      goodix_milan_template_unpack (
-        current_template, current_template_size, current) != 0 ||
-      goodix_milan_template_unpack (
-        probe_template, probe_template_size, probe) != 0 ||
-      probe->feature_count != 1 || probe->relation_count != 0 ||
-      current->feature_count != current->metadata.maximum_features ||
-      relation_values[0] != 0 ||
-      matched_feature_index >= current->feature_count ||
-      milan_study_build_relation_matrix (current, relation_matrix) != 0)
+  if (!current || !probe || !relation_matrix)
     goto out;
+  failure = "current template does not unpack";
+  if (goodix_milan_template_unpack (
+        current_template, current_template_size, current) != 0)
+    goto out;
+  failure = "probe template does not unpack";
+  if (goodix_milan_template_unpack (
+        probe_template, probe_template_size, probe) != 0)
+    goto out;
+  failure = "probe is not a single-feature template";
+  if (probe->feature_count != 1 || probe->relation_count != 0)
+    goto out;
+  failure = "current template is not full";
+  if (current->feature_count != current->metadata.maximum_features)
+    goto out;
+  failure = "invalid relation or matched feature index";
+  if (relation_values[0] != 0 ||
+      matched_feature_index >= current->feature_count)
+    goto out;
+  failure = "relation matrix does not build";
+  if (milan_study_build_relation_matrix (current, relation_matrix) != 0)
+    goto out;
+  failure = "retained evidence does not refresh";
   if (apply_dispatcher_prepass && retained_count > 0 && retained_flag == 1 &&
       (milan_study_refresh_retained (
          current, relation_matrix, retained_feature_indices,
@@ -845,6 +892,7 @@ goodix_milan_study_replace (
          goodix_milan_template_normalize_unpacked (
            current, pre_normalization_copies, live_overlap_counts) != 0)))
     goto out;
+  failure = "study policy does not derive";
   if (milan_study_policy_derive (
         current, probe, matched_feature_index, retained_flag, probe_quality,
         probe_coverage, primary_transform, relation_values + 1,
@@ -859,6 +907,7 @@ goodix_milan_study_replace (
                  : 0;
       goto out;
     }
+  failure = "unknown study action or replacement index";
   if (policy_result.action != GOODIX_MILAN_STUDY_ACTION_GEOMETRIC &&
       policy_result.action != GOODIX_MILAN_STUDY_ACTION_REPLACE &&
       policy_result.action != GOODIX_MILAN_STUDY_ACTION_REPLACE_NO_RELATION)
@@ -882,6 +931,7 @@ goodix_milan_study_replace (
   GoodixMilanFeatureView target_feature;
   GoodixMilanFeatureView probe_feature;
   GoodixMilanFeatureView matched_feature;
+  failure = "feature scalar or element does not parse";
   if (goodix_milan_template_read_feature_scalar (
         current->feature_elements[replacement_index],
         current->feature_element_sizes[replacement_index], 0xb5,
@@ -928,6 +978,7 @@ goodix_milan_study_replace (
   const size_t target_c7_size = target_feature.fields.optional_c7 != 0 ? 5 : 0;
   const size_t probe_owned_size =
     probe->feature_element_sizes[0] - probe_c7_size;
+  failure = "replacement size overflows";
   if (probe_owned_size > SIZE_MAX - target_c7_size)
     goto out;
   const size_t replacement_size = probe_owned_size + target_c7_size;
@@ -939,6 +990,7 @@ goodix_milan_study_replace (
           goto out;
         storage_size += current->feature_element_sizes[i];
       }
+  failure = "out of memory";
   feature_storage = malloc (storage_size);
   if (!feature_storage)
     goto out;
@@ -972,6 +1024,7 @@ goodix_milan_study_replace (
   GoodixMilanAntifakeBlob *replacement_antifake =
     goodix_milan_template_mutable_feature_antifake (
       replacement, current->feature_element_sizes[replacement_index]);
+  failure = "matched feature does not parse";
   if (!replacement_antifake ||
       goodix_milan_template_parse_feature_element (
         matched_source, matched_source_size, &matched_feature) != 0)
@@ -998,6 +1051,7 @@ goodix_milan_study_replace (
               ? target_be : matched_be },
     { 0xc0, probe_c0 != 0 && (probe_c0 & 1) != 0 ? probe_c0 : target_c0 },
   };
+  failure = "feature scalar does not patch";
   for (size_t i = 0; i < sizeof(scalar_patches) / sizeof(scalar_patches[0]);
        i++)
     if (goodix_milan_template_patch_feature_scalar (
@@ -1020,6 +1074,7 @@ goodix_milan_study_replace (
           goto out;
       }
 
+  failure = "relation matrix does not update";
   if (((policy_result.action == GOODIX_MILAN_STUDY_ACTION_GEOMETRIC ||
         policy_result.action == GOODIX_MILAN_STUDY_ACTION_REPLACE) &&
        goodix_milan_relation_matrix_replace (
@@ -1031,6 +1086,7 @@ goodix_milan_study_replace (
          relation_matrix, replacement_index) != 0))
     goto out;
 
+  failure = "relations or normalization failed";
   if ((policy_result.action == GOODIX_MILAN_STUDY_ACTION_GEOMETRIC ||
        policy_result.action == GOODIX_MILAN_STUDY_ACTION_REPLACE) &&
        (milan_study_project_relations (current, relation_matrix) != 0 ||
@@ -1048,10 +1104,12 @@ goodix_milan_study_replace (
     current->metadata.queue_state = 1;
   uint32_t policy_counter = goodix_milan_template_read_u32 (current->tail_state + 0x510);
   goodix_milan_template_write_u32 (current->tail_state + 0x510, policy_counter + 1);
+  failure = "study order or relations failed";
   if ((finalize_study && milan_finalize_template_study_order (current) != 0) ||
       milan_study_project_relations (current, relation_matrix) != 0)
     goto out;
 
+  failure = "template does not pack";
   result = goodix_milan_template_pack (
     current->feature_elements, current->feature_element_sizes,
     current->feature_count, current->relations, current->relation_count,
@@ -1059,6 +1117,8 @@ goodix_milan_study_replace (
     packed, packed_capacity, packed_size);
 
 out:
+  if (result != 0)
+    milan_dbg ("Milan study replace failed: %s", failure);
   for (size_t i = 0; i < GOODIX_MILAN_TEMPLATE_FEATURE_CAPACITY; i++)
     {
       free (post_normalization_copies[i]);
