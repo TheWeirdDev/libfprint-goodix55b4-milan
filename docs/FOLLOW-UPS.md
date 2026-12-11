@@ -11,18 +11,26 @@ Both files mix GNU style with K&R blocks inherited from goodixtls55x4
 (`goodix_cmd.c` is already GNU style). Cosmetic; do it in a separate
 commit.
 
-### Measure the study policies on damp skin
-`GOODIX55B4_STUDY_POLICY` (`native` default, `bounded`, `off`) was chosen
-from dry-finger data only. To compare how each policy accepts and learns
-damp touches, capture a damp set after washing hands:
+### Study policy default after the damp measurement
+Measured 2026-12-11 (`/dataset/damp/*`, 95 damp touches of the three
+enrolled fingers, dry templates; runs vary a few touches because the engine
+state carries over):
 
-    tools/capture_dataset_55b4.py ~/55b4-set --finger right-index-damp --touches 20
+| policy  | damp, while learning | damp, after | dry, after | false accepts |
+|---------|----------------------|-------------|------------|---------------|
+| off     | 63/95                | 62/95       | 21/21      | 0/310         |
+| native  | 79/95 (72 kept)      | 88/95       | 21/21      | 0/310         |
+| bounded | 76/95 (52 kept)      | 87/95       | 21/21      | 0/310         |
 
-and extend `tests/test-goodix55b4-dataset.c` (manifest line for the new
-set; enroll on dry, probe with damp) to report per-policy acceptance and how
-many damp touches are learned. Revisit the default and the bounded score
-gate (`GOODIX55B4_STUDY_BOUNDED_MIN_SCORE`, 30) with that data. Fingerprints
-are personal data: keep datasets outside the repository.
+Study recovers most damp misses under both policies, and bounded gets
+the same acceptance while never replacing enrolled features. The bounded
+score floor sweep (0..40, `GOODIX55B4_DATASET_SWEEP=1`) shows no trend
+above the run-to-run noise (after learning 88..91/95, 0 false accepts at
+every floor), so 30 stays. Damp touches are not poor images (median engine
+quality 80+, 4 of 33 misses below 60), so the quality retry does not help
+them. Decided 2026-12-11: native stays the default (bounded remains
+available via `GOODIX55B4_STUDY_POLICY=bounded`). Still open: right-index
+matches few damp touches (6..7/20) and so learns little from them.
 
 A stronger variant discussed but not built: keep replacing features after
 the template is full but never evict the 12 enrolled ones. Needs a change
