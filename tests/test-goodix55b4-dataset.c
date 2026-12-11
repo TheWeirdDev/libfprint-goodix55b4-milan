@@ -9,7 +9,13 @@
  * tools/capture_dataset_55b4.py (frames: <finger>-NN.raw, 108x88 LE u16;
  * no-finger frames: setup-<run>-NN.raw). GOODIX55B4_DATASET_MANIFEST may
  * name a file of "<finger> <setup file> <first touch> <last touch>" lines;
- * the default matches the reference set.
+ * the default matches the reference set. A line with a fifth field
+ * "probe=<finger>" is a probe set of that enrolled finger (for example damp
+ * skin): never enrolled, only matched. A probe set captured over several
+ * runs takes one line per run, each with that run's setup frame.
+ * GOODIX55B4_DATASET_VERBOSE=1 logs every probe touch (status, score,
+ * quality); GOODIX55B4_DATASET_SWEEP=1 (or -m slow) runs the bounded
+ * study score-floor sweep.
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
@@ -33,13 +39,28 @@
  * in the engine or the glue shows up as a drop under them. */
 #define MIN_GENUINE_ACCEPT_RATE (0.85)
 #define MIN_IDENTIFY_RATE       (0.85)
+/* Damp probes against dry templates: 62..66 of 95 without study, 87..91
+ * after studying them (native or bounded), dry still 21/21. */
+#define MIN_DAMP_ACCEPT_RATE     (0.50)
+#define MIN_DAMP_LEARNED_RATE    (0.75)
 
 static const char *default_manifest =
   /* right-index-00 is from an earlier session whose setup frame was not
    * kept per run; -01..-20 are from run 1792311381. */
   "right-index  setup-1792311381-02.raw 1 20\n"
   "right-middle setup-1792311618-02.raw 0 19\n"
-  "left-index   setup-1792311683-02.raw 0 19\n";
+  "left-index   setup-1792311683-02.raw 0 19\n"
+  /* Damp skin (washed hands, not dried), 2026-12-11. Runs were restarted
+   * after capture-tool hangs, hence the split ranges. left-index-damp-12
+   * (the only touch of run 1796987820) was taken with the wrong finger and
+   * is left out. */
+  "right-index-damp  setup-1796987726-02.raw  0 19 probe=right-index\n"
+  "left-index-damp   setup-1796987770-02.raw  0 11 probe=left-index\n"
+  "left-index-damp   setup-1796987833-02.raw 13 25 probe=left-index\n"
+  "left-index-damp   setup-1796987926-02.raw 26 26 probe=left-index\n"
+  "left-index-damp   setup-1796987937-02.raw 27 46 probe=left-index\n"
+  "right-middle-damp setup-1796987870-02.raw  0  8 probe=right-middle\n"
+  "right-middle-damp setup-1796987889-02.raw  9 28 probe=right-middle\n";
 
 typedef struct
 {
@@ -48,11 +69,14 @@ typedef struct
   GPtrArray *frames;      /* guint16[GOODIX55B4_PIXELS] */
   guint      enroll_used; /* frames [0, enroll_used) built the template */
   GBytes    *template;
+  guint      owner;       /* probe sets: index of the enrolled finger */
+  guint      first;       /* touch number of frames[0] */
 } Finger;
 
 typedef struct
 {
   GPtrArray             *fingers;
+  GPtrArray             *probes; /* probe-only sets (Finger), manifest order */
   Goodix55b4EngineState *engine;
   guint64                epoch;
   const guint16         *setup;  /* setup frame of the current "open" */
@@ -110,6 +134,7 @@ dataset_load (const char *dir)
   lines = g_strsplit (manifest ? manifest : default_manifest, "\n", -1);
 
   d->fingers = g_ptr_array_new_with_free_func ((GDestroyNotify) finger_free);
+  d->probes = g_ptr_array_new_with_free_func ((GDestroyNotify) finger_free);
   for (guint l = 0; lines[l]; l++)
     {
       g_auto(GStrv) f = g_strsplit_set (g_strstrip (lines[l]), " \t", -1);
@@ -122,12 +147,18 @@ dataset_load (const char *dir)
           g_ptr_array_add (fields, f[i]);
       if (fields->len == 0 || *(char *) fields->pdata[0] == '#')
         continue;
-      g_assert_cmpuint (fields->len, ==, 4);
+      if (fields->len != 4 && fields->len != 5)
+        g_error ("manifest line %u: expected 4 or 5 fields, got %u", l + 1,
+                 fields->len);
       first = atoi (fields->pdata[2]);
       last = atoi (fields->pdata[3]);
+      if (last < first)
+        g_error ("manifest line %u: last touch %u before first %u", l + 1,
+                 last, first);
 
       finger = g_new0 (Finger, 1);
       finger->name = g_strdup (fields->pdata[0]);
+      finger->first = first;
       finger->setup = load_frame (dir, fields->pdata[1]);
       finger->frames = g_ptr_array_new_with_free_func (g_free);
       for (guint t = first; t <= last; t++)
@@ -136,7 +167,28 @@ dataset_load (const char *dir)
 
           g_ptr_array_add (finger->frames, load_frame (dir, name));
         }
-      g_ptr_array_add (d->fingers, finger);
+      if (fields->len == 5)
+        {
+          const char *owner = fields->pdata[4];
+          guint o;
+
+          if (!g_str_has_prefix (owner, "probe="))
+            g_error ("manifest line %u: fifth field must be probe=<finger>, "
+                     "got '%s'", l + 1, owner);
+          owner += strlen ("probe=");
+          for (o = 0; o < d->fingers->len; o++)
+            if (g_str_equal (((Finger *) d->fingers->pdata[o])->name, owner))
+              break;
+          if (o == d->fingers->len)
+            g_error ("manifest line %u: probe of '%s', which is not an "
+                     "enrolled finger listed above it", l + 1, owner);
+          finger->owner = o;
+          g_ptr_array_add (d->probes, finger);
+        }
+      else
+        {
+          g_ptr_array_add (d->fingers, finger);
+        }
     }
   g_assert_cmpuint (d->fingers->len, >=, 2);
 
@@ -558,6 +610,363 @@ test_study_policy_bounded (void)
     run_study_policy (d, GOODIX55B4_STUDY_BOUNDED);
 }
 
+/* ---- probe sets (damp skin) ---- */
+
+/* Engine quality below which PR #13 (goodix55b4-outcome.h) turns a no-match
+ * into a retry; reported here to see how often damp touches fall under it. */
+#define DAMP_QUALITY_SPLIT (60)
+
+static Dataset *
+get_probes (void)
+{
+  Dataset *d = get_dataset ();
+
+  if (d && d->probes->len == 0)
+    {
+      g_test_skip ("no probe sets in the manifest");
+      return NULL;
+    }
+  return d;
+}
+
+static gint
+cmp_int (gconstpointer a, gconstpointer b)
+{
+  return *(const gint *) a - *(const gint *) b;
+}
+
+/* "min/median/max" of a GArray of gint, sorted in place. */
+static gchar *
+spread (GArray *v)
+{
+  if (v->len == 0)
+    return g_strdup ("-");
+  g_array_sort (v, cmp_int);
+  return g_strdup_printf ("%d/%d/%d", g_array_index (v, gint, 0),
+                          g_array_index (v, gint, v->len / 2),
+                          g_array_index (v, gint, v->len - 1));
+}
+
+/* Each probe touch against its finger's enrolled template (verify) and
+ * against every enrolled template (identify; never another finger). */
+static void
+test_damp_verify (void)
+{
+  Dataset *d = get_probes ();
+  g_autofree GBytes **templates = NULL;
+  g_autoptr(GPtrArray) all = NULL;
+  g_autoptr(GArray) match_scores = g_array_new (FALSE, FALSE, sizeof (gint));
+  g_autoptr(GArray) match_q = g_array_new (FALSE, FALSE, sizeof (gint));
+  g_autoptr(GArray) miss_q = g_array_new (FALSE, FALSE, sizeof (gint));
+  g_autofree gchar *s_scores = NULL, *s_match_q = NULL, *s_miss_q = NULL;
+  guint match = 0, no_match = 0, retry = 0, identified = 0, identify_total = 0;
+  guint miss_low_q = 0, match_low_q = 0;
+
+  if (!d)
+    return;
+  templates = g_new (GBytes *, d->fingers->len);
+  for (guint i = 0; i < d->fingers->len; i++)
+    templates[i] = ((Finger *) d->fingers->pdata[i])->template;
+  all = gallery_of (templates, d->fingers->len);
+
+  for (guint p = 0; p < d->probes->len; p++)
+    {
+      Finger *probe = d->probes->pdata[p];
+      Finger *owner = d->fingers->pdata[probe->owner];
+      g_autoptr(GPtrArray) own = gallery_of (&owner->template, 1);
+
+      sim_open (d, probe);
+      for (guint t = 0; t < probe->frames->len; t++)
+        {
+          GoodixMilanRuntimeOutput *out =
+            sim_run (d, GOODIX_MILAN_PURPOSE_IDENTIFY, probe->frames->pdata[t], own);
+
+          if (out->status == GOODIX_MILAN_RUNTIME_MATCH)
+            {
+              match++;
+              g_array_append_val (match_scores, out->score);
+              g_array_append_val (match_q, out->quality);
+              match_low_q += out->quality < DAMP_QUALITY_SPLIT;
+            }
+          else if (out->status == GOODIX_MILAN_RUNTIME_RETRY)
+            {
+              retry++;
+            }
+          else
+            {
+              g_assert_cmpint (out->status, ==, GOODIX_MILAN_RUNTIME_NO_MATCH);
+              no_match++;
+              g_array_append_val (miss_q, out->quality);
+              miss_low_q += out->quality < DAMP_QUALITY_SPLIT;
+            }
+          if (g_getenv ("GOODIX55B4_DATASET_VERBOSE"))
+            g_test_message ("%s-%02u vs %s: status %d score %d quality %d",
+                            probe->name, t + probe->first, owner->name,
+                            out->status, out->score, out->quality);
+          goodix_milan_runtime_output_free (out);
+
+          out = sim_run (d, GOODIX_MILAN_PURPOSE_IDENTIFY, probe->frames->pdata[t], all);
+          if (out->status == GOODIX_MILAN_RUNTIME_MATCH)
+            {
+              if (out->winner_index != probe->owner)
+                g_error ("%s-%02u (probe of %s) identified as %s", probe->name,
+                         t + probe->first, owner->name,
+                         ((Finger *) d->fingers->pdata[out->winner_index])->name);
+              identified++;
+            }
+          identify_total += out->status != GOODIX_MILAN_RUNTIME_RETRY;
+          goodix_milan_runtime_output_free (out);
+        }
+    }
+  s_scores = spread (match_scores);
+  s_match_q = spread (match_q);
+  s_miss_q = spread (miss_q);
+  g_test_message ("damp verify: %u match, %u no match, %u retry; "
+                  "identify: %u/%u right, 0 wrong", match, no_match, retry,
+                  identified, identify_total);
+  g_test_message ("damp match score min/med/max %s; quality: match %s "
+                  "(%u below %d), no match %s (%u below %d)", s_scores,
+                  s_match_q, match_low_q, DAMP_QUALITY_SPLIT, s_miss_q,
+                  miss_low_q, DAMP_QUALITY_SPLIT);
+  g_assert_cmpuint (match + no_match, >, 0);
+  g_assert_cmpfloat ((double) match / (match + no_match), >=,
+                     MIN_DAMP_ACCEPT_RATE);
+}
+
+/* Every probe touch against every other finger's enrolled template. */
+static void
+test_damp_impostors (void)
+{
+  Dataset *d = get_probes ();
+  guint tried = 0;
+
+  if (!d)
+    return;
+  for (guint i = 0; i < d->fingers->len; i++)
+    {
+      Finger *owner = d->fingers->pdata[i];
+      g_autoptr(GPtrArray) gallery = gallery_of (&owner->template, 1);
+
+      for (guint p = 0; p < d->probes->len; p++)
+        {
+          Finger *probe = d->probes->pdata[p];
+
+          if (probe->owner == i)
+            continue;
+          sim_open (d, probe);
+          for (guint t = 0; t < probe->frames->len; t++)
+            {
+              GoodixMilanRuntimeOutput *out =
+                sim_run (d, GOODIX_MILAN_PURPOSE_IDENTIFY,
+                         probe->frames->pdata[t], gallery);
+
+              if (out->status == GOODIX_MILAN_RUNTIME_MATCH)
+                g_error ("false accept: %s-%02u matched %s (score %d)",
+                         probe->name, t + probe->first, owner->name, out->score);
+              tried++;
+              goodix_milan_runtime_output_free (out);
+            }
+        }
+    }
+  g_test_message ("damp impostor attempts: %u, false accepts: 0", tried);
+  g_assert_cmpuint (tried, >, 0);
+}
+
+/* goodix55b4_study_should_store, with the bounded score floor as a
+ * parameter for the sweep. At the driver's floor it must agree with the
+ * driver, so the sweep cannot drift from the real rule. */
+static gboolean
+damp_should_store (Goodix55b4StudyPolicy policy, gint min_score,
+                   const GoodixMilanRuntimeOutput *out, GBytes *cur)
+{
+  gboolean keep = goodix55b4_study_should_store (policy, out, cur);
+  gboolean swept;
+
+  if (policy != GOODIX55B4_STUDY_BOUNDED)
+    return keep;
+  swept = goodix55b4_study_should_store (GOODIX55B4_STUDY_NATIVE, out, cur) &&
+          out->study_action == GOODIX_MILAN_STUDY_APPEND &&
+          out->score >= min_score;
+  if (min_score == GOODIX55B4_STUDY_BOUNDED_MIN_SCORE)
+    g_assert_cmpint (swept, ==, keep);
+  return swept;
+}
+
+typedef struct
+{
+  guint learn_match, learn_uses, kept;
+  guint damp_match, damp_uses; /* after learning, nothing kept */
+  guint dry_match, dry_uses;   /* held-out dry touches, after learning */
+  guint false_accepts, fa_uses;
+} DampTotals;
+
+/* Matches the frames of `set` from `from` on against `tpl`, without
+ * learning. With `impostor_of` (the template's finger), every match is a
+ * false accept and is logged. */
+static guint
+count_matches (Dataset *d, Finger *set, guint from, GBytes *tpl, guint *uses,
+               const char *impostor_of)
+{
+  g_autoptr(GPtrArray) gallery = gallery_of (&tpl, 1);
+  guint n = 0;
+
+  sim_open (d, set);
+  for (guint t = from; t < set->frames->len; t++)
+    {
+      GoodixMilanRuntimeOutput *out =
+        sim_run (d, GOODIX_MILAN_PURPOSE_IDENTIFY, set->frames->pdata[t], gallery);
+
+      if (out->status == GOODIX_MILAN_RUNTIME_MATCH)
+        {
+          n++;
+          if (impostor_of)
+            g_test_message ("false accept: %s-%02u matched studied %s "
+                            "(score %d, quality %d)", set->name,
+                            t + set->first, impostor_of, out->score,
+                            out->quality);
+        }
+      (*uses)++;
+      goodix_milan_runtime_output_free (out);
+    }
+  return n;
+}
+
+/* Daily use on damp skin under a policy: the finger's damp touches in
+ * capture order, each studied template replacing the current one as the
+ * driver does. Then, with the learned template and no more learning: the
+ * damp touches again, the held-out dry touches, and every other finger
+ * (dry and damp), which must never match. */
+static DampTotals
+run_damp_policy (Dataset *d, Goodix55b4StudyPolicy policy, gint min_score,
+                 gboolean verbose)
+{
+  const char *name = goodix55b4_study_policy_name (policy);
+  DampTotals sum = { 0 };
+
+  for (guint i = 0; i < d->fingers->len; i++)
+    {
+      Finger *f = d->fingers->pdata[i];
+      g_autoptr(GBytes) cur = g_bytes_ref (f->template);
+      GoodixMilanPrintTemplateInfo info;
+      DampTotals t = { 0 };
+      guint probes = 0;
+
+      for (guint p = 0; p < d->probes->len; p++)
+        {
+          Finger *probe = d->probes->pdata[p];
+
+          if (probe->owner != i)
+            continue;
+          probes++;
+          sim_open (d, probe);
+          for (guint k = 0; k < probe->frames->len; k++)
+            {
+              g_autoptr(GPtrArray) gallery = gallery_of (&cur, 1);
+              GoodixMilanRuntimeOutput *out =
+                sim_run (d, GOODIX_MILAN_PURPOSE_IDENTIFY,
+                         probe->frames->pdata[k], gallery);
+
+              t.learn_uses++;
+              t.learn_match += out->status == GOODIX_MILAN_RUNTIME_MATCH;
+              if (damp_should_store (policy, min_score, out, cur))
+                {
+                  g_assert_true (goodix_milan_print_validate_template (
+                    out->final_candidate, &info, NULL));
+                  g_bytes_unref (cur);
+                  cur = g_bytes_ref (out->final_candidate);
+                  t.kept++;
+                }
+              goodix_milan_runtime_output_free (out);
+            }
+        }
+      if (probes == 0)
+        continue;
+
+      for (guint p = 0; p < d->probes->len; p++)
+        {
+          Finger *probe = d->probes->pdata[p];
+
+          if (probe->owner == i)
+            t.damp_match += count_matches (d, probe, 0, cur, &t.damp_uses, NULL);
+          else
+            t.false_accepts += count_matches (d, probe, 0, cur, &t.fa_uses,
+                                              f->name);
+        }
+      t.dry_match = count_matches (d, f, f->enroll_used, cur, &t.dry_uses, NULL);
+      for (guint j = 0; j < d->fingers->len; j++)
+        if (j != i)
+          t.false_accepts += count_matches (d, d->fingers->pdata[j], 0, cur,
+                                            &t.fa_uses, f->name);
+
+      g_assert_true (goodix_milan_print_validate_template (cur, &info, NULL));
+      g_assert_cmpuint (info.feature_count, <=, info.maximum_features);
+      if (verbose)
+        g_test_message ("damp %s/%s: learning %u/%u matched, %u kept, "
+                        "%u features; then damp %u/%u, dry %u/%u, "
+                        "%u/%u false accepts", name, f->name, t.learn_match,
+                        t.learn_uses, t.kept, info.feature_count, t.damp_match,
+                        t.damp_uses, t.dry_match, t.dry_uses, t.false_accepts,
+                        t.fa_uses);
+      sum.false_accepts += t.false_accepts;
+      sum.learn_match += t.learn_match;
+      sum.learn_uses += t.learn_uses;
+      sum.kept += t.kept;
+      sum.damp_match += t.damp_match;
+      sum.damp_uses += t.damp_uses;
+      sum.dry_match += t.dry_match;
+      sum.dry_uses += t.dry_uses;
+      sum.fa_uses += t.fa_uses;
+    }
+  g_assert_cmpuint (sum.learn_uses, >, 0);
+  g_test_message ("damp %s (min score %d): learning %u/%u, kept %u; "
+                  "then damp %u/%u, dry %u/%u, %u/%u false accepts", name,
+                  min_score, sum.learn_match, sum.learn_uses, sum.kept,
+                  sum.damp_match, sum.damp_uses, sum.dry_match, sum.dry_uses,
+                  sum.false_accepts, sum.fa_uses);
+  return sum;
+}
+
+static void
+test_damp_study (gconstpointer data)
+{
+  Dataset *d = get_probes ();
+
+  DampTotals sum;
+
+  if (!d)
+    return;
+  sum = run_damp_policy (d, GPOINTER_TO_INT (data),
+                         GOODIX55B4_STUDY_BOUNDED_MIN_SCORE, TRUE);
+  g_assert_cmpuint (sum.false_accepts, ==, 0);
+  /* Studying damp touches must not cost dry ones. */
+  g_assert_cmpfloat ((double) sum.dry_match / sum.dry_uses, >=,
+                     MIN_GENUINE_ACCEPT_RATE);
+  if (GPOINTER_TO_INT (data) != GOODIX55B4_STUDY_OFF)
+    g_assert_cmpfloat ((double) sum.damp_match / sum.damp_uses, >=,
+                       MIN_DAMP_LEARNED_RATE);
+}
+
+/* Bounded policy with other score floors (GOODIX55B4_STUDY_BOUNDED_MIN_SCORE
+ * is chosen from this). Slow: only with -m slow / GOODIX55B4_DATASET_SWEEP. */
+static void
+test_damp_bounded_sweep (void)
+{
+  static const gint floors[] = { 0, 20, 25, 30, 35, 40 };
+  Dataset *d;
+
+  if (!g_test_slow () && !g_getenv ("GOODIX55B4_DATASET_SWEEP"))
+    {
+      g_test_skip ("slow; run with -m slow or GOODIX55B4_DATASET_SWEEP=1");
+      return;
+    }
+  d = get_probes ();
+  if (!d)
+    return;
+  for (guint i = 0; i < G_N_ELEMENTS (floors); i++)
+    g_assert_cmpuint (run_damp_policy (d, GOODIX55B4_STUDY_BOUNDED, floors[i],
+                                       FALSE).false_accepts, ==, 0);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -571,11 +980,21 @@ main (int argc, char **argv)
   g_test_add_func ("/dataset/study", test_study);
   g_test_add_func ("/dataset/study-policy/native", test_study_policy_native);
   g_test_add_func ("/dataset/study-policy/bounded", test_study_policy_bounded);
+  g_test_add_func ("/dataset/damp/verify", test_damp_verify);
+  g_test_add_func ("/dataset/damp/impostors", test_damp_impostors);
+  g_test_add_data_func ("/dataset/damp/study/off",
+                        GINT_TO_POINTER (GOODIX55B4_STUDY_OFF), test_damp_study);
+  g_test_add_data_func ("/dataset/damp/study/native",
+                        GINT_TO_POINTER (GOODIX55B4_STUDY_NATIVE), test_damp_study);
+  g_test_add_data_func ("/dataset/damp/study/bounded",
+                        GINT_TO_POINTER (GOODIX55B4_STUDY_BOUNDED), test_damp_study);
+  g_test_add_func ("/dataset/damp/bounded-sweep", test_damp_bounded_sweep);
   ret = g_test_run ();
 
   if (dataset)
     {
       g_ptr_array_unref (dataset->fingers);
+      g_ptr_array_unref (dataset->probes);
       g_free (dataset->engine);
       g_free (dataset);
     }
