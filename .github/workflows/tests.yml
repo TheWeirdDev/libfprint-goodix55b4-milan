@@ -43,6 +43,10 @@ jobs:
       - name: Unit tests (ASan, UBSan)
         run: scripts/run-tests.sh
 
+      # Capture-tool logic only; the USB-level tests skip without pyusb.
+      - name: Capture tool tests
+        run: python3 -m unittest discover -s tools -p 'test_*.py' -v
+
       - name: Threaded code (TSan)
         run: scripts/run-tsan.sh 10
 
