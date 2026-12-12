@@ -844,6 +844,17 @@ activate_retry_after_usb_reset (FpDevice *dev, GError *error)
   return TRUE;
 }
 
+/* libfprint opens the USB handle before it calls dev_open, but closes it
+ * only in fpi_device_close_complete. A failed open thus leaves the handle
+ * open, and every later open fails with "already open" until the daemon
+ * restarts. Not used on the USB-reset retry path, which keeps the handle. */
+static void
+open_failed (FpDevice *dev, GError *error)
+{
+  g_usb_device_close (fpi_device_get_usb_device (dev), NULL);
+  fpi_device_open_complete (dev, error);
+}
+
 static void
 activate_complete (FpiSsm *ssm, FpDevice *dev, GError *error)
 {
@@ -872,8 +883,10 @@ activate_complete (FpiSsm *ssm, FpDevice *dev, GError *error)
         fp_warn ("activation succeeded after USB reset");
       engine_state_open (self);
       study_open (self);
+      fpi_device_open_complete (dev, NULL);
+      return;
     }
-  fpi_device_open_complete (dev, error);
+  open_failed (dev, error);
 }
 
 static void
@@ -884,7 +897,7 @@ dev_open (FpDevice *dev)
 
   if (!goodix_dev_init (dev, &error))
     {
-      fpi_device_open_complete (dev, error);
+      open_failed (dev, error);
       return;
     }
   self->clear_tries = 0;
