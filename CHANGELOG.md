@@ -3,6 +3,31 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
+## Unreleased
+
+- Experimental support for the Goodix 27c6:55a4 (Lenovo ThinkBook 14/15 G2
+  ITL and 14/15-IIL), the third 55x4 part: goodix-fp-dump drives it with
+  the same code as the 55b4 (same IAP, firmware, config and PSK flags). On a
+  ThinkBook 14 G2 ITL (firmware `GF3208/GF3268_RTSEC_APP_10063`, chip
+  `0x00220ca1`, Windows PSK) activation and the TLS handshake pass, but the
+  firmware answers the image request with 0xd0 ("TLS connection wanted"),
+  so capture does not work there yet. The driver's chip-ID check still
+  refuses any die other than the 55b4's. `integrate.py` now takes the device
+  IDs from one list (`PIDS`), and the packaging checks and the capture and
+  PSK-recovery tools include 55a4.
+- `tools/recover_windows_psk.py` works on the read-only mount its own
+  instructions use. impacket opens registry hives for writing, so it failed
+  with "Read-only file system"; it now parses private copies of the SYSTEM
+  and SECURITY hives in a temporary directory that is removed afterwards.
+- `tools/probe_55x4.py` reads a sensor's firmware version, IAP version,
+  chip ID and PSK state without writing anything, to check a new unit
+  before provisioning it.
+- `tests/test_integrate.py` checks what `integrate.py` does to libfprint's
+  hwdb and unsupported-device list, and `tests/test_usb_ids.py` checks under
+  umockdev, with the sysfs record of a real 55a4, that libfprint binds 55a4,
+  55b4 and 5584 to this driver and leaves 27c6:55a2 alone. Both run with
+  `scripts/run-tests.sh`.
+
 ## v1.94.100.m10 - 2026-12-11
 
 - A touch where the finger left the sensor before the image was read (a

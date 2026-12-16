@@ -1,7 +1,7 @@
 # libfprint-goodix55b4-milan
 
-Fingerprint driver for the **Goodix 27c6:55b4** and **27c6:5584** sensors
-(108×88) for libfprint, with Goodix's Milan matcher ported to native C (no
+Fingerprint driver for the **Goodix 27c6:55b4**, **27c6:5584** and
+**27c6:55a4** sensors (108×88) for libfprint, with Goodix's Milan matcher ported to native C (no
 Windows DLL). In testing, identification succeeds on the first
 attempt 95% of the time, against 71% for the SIGFM matcher, with no false
 accepts on the test set.
@@ -143,7 +143,18 @@ sensor's existing PSK, so Windows will no longer pair with it.**
     sudo systemctl stop fprintd
     sudo python3 tools/capture_dataset_55b4.py /tmp/out --finger test --touches 1 --write-zero-psk
 
-(It finds either `27c6:55b4` or `27c6:5584`.)
+(It finds `27c6:55b4`, `27c6:5584` or `27c6:55a4`.)
+
+**27c6:55a4** (Lenovo ThinkBook 14/15 G2 ITL, 14/15-IIL) is the same 55x4
+part as far as goodix-fp-dump knows (same IAP, firmware, config and PSK
+flags), and one ThinkBook 14 G2 ITL reads the 55b4's chip ID
+(`0x00220ca1`). On that unit (firmware `..._10063`, Windows PSK)
+activation and the TLS handshake pass but image capture does not work yet:
+the firmware answers the image request with 0xd0. The driver checks the
+chip ID and refuses a die other than the 55b4's, so a mismatch fails with
+"Unsupported sensor chip" rather than misbehaving.
+Before writing anything, read the sensor with `tools/probe_55x4.py`
+(read-only) and report its output.
 
 Requires `python-pyusb` and `python-cryptography`. The script is the same
 tool used to record the evaluation dataset.

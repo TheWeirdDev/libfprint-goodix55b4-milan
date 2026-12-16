@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recover the PSK a Goodix 27c6:55b4/5584 was paired with by Windows.
+"""Recover the PSK a Goodix 27c6:55b4/5584/55a4 was paired with by Windows.
 
 Use this instead of --write-zero-psk to keep the sensor's Windows pairing:
 nothing is written to the sensor or to Windows, so the sensor keeps working
@@ -23,8 +23,10 @@ Requires python-pyusb and impacket.
 """
 import argparse
 import os
+import shutil
 import struct
 import sys
+import tempfile
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -90,9 +92,21 @@ def dpapi_system_keys(system_hive, security_hive):
             keys["machine"] = bytes.fromhex(machine.split(":")[1].strip()[2:])
             keys["user"] = bytes.fromhex(user.split(":")[1].strip()[2:])
 
-    boot_key = LocalOperations(system_hive).getBootKey()
-    LSASecrets(security_hive, boot_key, None, isRemote=False, history=False,
-               perSecretCallback=on_secret).dumpSecrets()
+    # impacket opens hives for writing ('r+b'), which fails on the read-only
+    # mount this tool asks for. Parse private copies instead; the directory
+    # is 0700 and removed afterwards (the SECURITY hive holds LSA secrets).
+    with tempfile.TemporaryDirectory(prefix="goodix-hives-") as tmp:
+        system_copy = os.path.join(tmp, "SYSTEM")
+        security_copy = os.path.join(tmp, "SECURITY")
+        shutil.copyfile(system_hive, system_copy)
+        shutil.copyfile(security_hive, security_copy)
+        boot_key = LocalOperations(system_copy).getBootKey()
+        secrets = LSASecrets(security_copy, boot_key, None, isRemote=False,
+                             history=False, perSecretCallback=on_secret)
+        try:
+            secrets.dumpSecrets()
+        finally:
+            secrets.finish()
     if not keys:
         sys.exit("no DPAPI_SYSTEM secret in %s; is it from the same installation as %s?"
                  % (security_hive, system_hive))

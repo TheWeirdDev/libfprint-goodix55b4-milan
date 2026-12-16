@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture a raw-frame test set from a Goodix 27c6:55b4/5584 (zero PSK) for milan-cli.
+"""Capture a raw-frame test set from a Goodix 27c6:55b4/5584/55a4 (zero PSK) for milan-cli.
 
 Based on goodix_55b4_nofw_0psk.py, but headless, and it never changes the PSK
 unless --write-zero-psk is given. Finger detection uses the dynamic FDT rules
@@ -34,7 +34,7 @@ import usb.util
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gx_tls import PskServer, TlsError  # noqa: E402
 
-VID, PIDS = 0x27C6, (0x55B4, 0x5584)
+VID, PIDS = 0x27C6, (0x55B4, 0x5584, 0x55A4)
 ROWS, COLS = 88, 108
 PIXELS = ROWS * COLS
 IMAGE_BYTES = PIXELS // 4 * 6 + 4  # packed 12-bit + 4-byte checksum = 14260
@@ -74,7 +74,7 @@ class Device:
         self.events = events
         self.dev = find_sensor()
         if self.dev is None:
-            sys.exit("27c6:55b4 or 27c6:5584 not found")
+            sys.exit("27c6:55b4, 27c6:5584 or 27c6:55a4 not found")
         if usb_reset:
             # Clears a wedged MCU/FDT state left by an interrupted session
             # (55a2 driver experience). The device re-enumerates; find it again.
@@ -82,7 +82,7 @@ class Device:
             time.sleep(2)
             self.dev = find_sensor()
             if self.dev is None:
-                sys.exit("27c6:55b4/5584 did not come back after USB reset")
+                sys.exit("27c6:55b4/5584/55a4 did not come back after USB reset")
         if self.dev.is_kernel_driver_active(0):
             self.dev.detach_kernel_driver(0)
         self.dev.set_configuration()
