@@ -68,6 +68,36 @@ gchar *goodix_tls_describe_records (const guint8 *data,
                                     gsize         length,
                                     gboolean     *encrypted);
 
+/* ---- settle wait (always on) ---------------------------------------------
+ *
+ * After our Finished the driver reads from the device for a while before
+ * sending 0xd4. 55a4 firmware 10063 drops the session when 0xd4 follows the
+ * Finished at once (the next 0x20 gets 0xd0 0000, #17); it sends nothing in
+ * that time, so the wait costs no protocol change. The read (rather than a
+ * sleep) still catches an alert. GOODIX55B4_TLS_SETTLE_MS overrides the
+ * default; 0 sends 0xd4 at once, as before. */
+
+#define GOODIX_TLS_SETTLE_ENV "GOODIX55B4_TLS_SETTLE_MS"
+/* Provisional: the wait known to work on 10063 (3 of 3 opens); to be
+ * lowered to about twice the measured minimum. */
+#define GOODIX_TLS_SETTLE_DEFAULT_MS (300)
+
+/* Parses a settle time in ms, 0..GOODIX_TLS_DEBUG_WAIT_ALERT_MAX_MS. NULL or
+ * empty gives the default. Returns FALSE with error set (and *ms the
+ * default) on anything else. */
+gboolean goodix_tls_settle_parse (const char *value,
+                                  guint      *ms,
+                                  GError    **error);
+
+/* GOODIX55B4_TLS_SETTLE_MS, parsed; warns when it is set, and when it is
+ * invalid (then the default applies). */
+guint goodix_tls_settle_from_env (void);
+
+/* How long to read after our Finished before 0xd4: an explicit
+ * GOODIX55B4_TLS_DEBUG=wait-alert wins, otherwise settle_ms. */
+guint goodix_tls_post_finished_wait_ms (const GoodixTlsDebug *debug,
+                                        guint                 settle_ms);
+
 /* Lower-case hex of data. */
 gchar *goodix_tls_hex (const guint8 *data,
                        gsize         length);

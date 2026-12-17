@@ -396,6 +396,81 @@ test_describe_malformed (void)
   }
 }
 
+/* ---- settle wait ------------------------------------------------------- */
+
+static guint
+settle_ok (const char *value)
+{
+  g_autoptr(GError) error = NULL;
+  guint ms = 12345;
+
+  g_assert_true (goodix_tls_settle_parse (value, &ms, &error));
+  g_assert_no_error (error);
+  return ms;
+}
+
+static void
+test_settle_parse (void)
+{
+  g_assert_cmpuint (settle_ok (NULL), ==, GOODIX_TLS_SETTLE_DEFAULT_MS);
+  g_assert_cmpuint (settle_ok (""), ==, GOODIX_TLS_SETTLE_DEFAULT_MS);
+  /* 0 is valid: the old behaviour, 0xd4 at once. */
+  g_assert_cmpuint (settle_ok ("0"), ==, 0);
+  g_assert_cmpuint (settle_ok ("150"), ==, 150);
+  g_assert_cmpuint (settle_ok ("5000"), ==, GOODIX_TLS_DEBUG_WAIT_ALERT_MAX_MS);
+
+  for (guint i = 0; i < 6; i++)
+    {
+      static const char *bad[] = { "-1", "abc", "5001", "10ms", " 10",
+                                   "99999999999999999999999" };
+      g_autoptr(GError) error = NULL;
+      guint ms = 12345;
+
+      g_assert_false (goodix_tls_settle_parse (bad[i], &ms, &error));
+      g_assert_nonnull (error);
+      g_assert_cmpuint (ms, ==, GOODIX_TLS_SETTLE_DEFAULT_MS);
+    }
+}
+
+static void
+test_settle_from_env (void)
+{
+  g_unsetenv (GOODIX_TLS_SETTLE_ENV);
+  g_assert_cmpuint (goodix_tls_settle_from_env (), ==,
+                    GOODIX_TLS_SETTLE_DEFAULT_MS);
+
+  g_setenv (GOODIX_TLS_SETTLE_ENV, "0", TRUE);
+  g_test_expect_message (DOMAIN, G_LOG_LEVEL_WARNING,
+                         "GOODIX55B4_TLS_SETTLE_MS=0 overrides the default*");
+  g_assert_cmpuint (goodix_tls_settle_from_env (), ==, 0);
+  g_test_assert_expected_messages ();
+
+  g_setenv (GOODIX_TLS_SETTLE_ENV, "fast", TRUE);
+  g_test_expect_message (DOMAIN, G_LOG_LEVEL_WARNING,
+                         "Ignoring GOODIX55B4_TLS_SETTLE_MS:*");
+  g_assert_cmpuint (goodix_tls_settle_from_env (), ==,
+                    GOODIX_TLS_SETTLE_DEFAULT_MS);
+  g_test_assert_expected_messages ();
+  g_unsetenv (GOODIX_TLS_SETTLE_ENV);
+}
+
+static void
+test_post_finished_wait (void)
+{
+  GoodixTlsDebug off = { 0, 0 };
+  GoodixTlsDebug dump = { GOODIX_TLS_DEBUG_DUMP, 0 };
+  GoodixTlsDebug wait = { GOODIX_TLS_DEBUG_WAIT_ALERT, 50 };
+
+  /* By default the settle time applies, including 0 (no wait). */
+  g_assert_cmpuint (goodix_tls_post_finished_wait_ms (&off, 300), ==, 300);
+  g_assert_cmpuint (goodix_tls_post_finished_wait_ms (&off, 0), ==, 0);
+  g_assert_cmpuint (goodix_tls_post_finished_wait_ms (&dump, 120), ==, 120);
+  g_assert_cmpuint (goodix_tls_post_finished_wait_ms (NULL, 80), ==, 80);
+  /* An explicit wait-alert wins, both ways. */
+  g_assert_cmpuint (goodix_tls_post_finished_wait_ms (&wait, 300), ==, 50);
+  g_assert_cmpuint (goodix_tls_post_finished_wait_ms (&wait, 0), ==, 50);
+}
+
 static void
 test_hex (void)
 {
@@ -430,5 +505,9 @@ main (int argc, char **argv)
   g_test_add_func ("/goodixtls-debug/describe-malformed",
                    test_describe_malformed);
   g_test_add_func ("/goodixtls-debug/hex", test_hex);
+  g_test_add_func ("/goodixtls-debug/settle-parse", test_settle_parse);
+  g_test_add_func ("/goodixtls-debug/settle-from-env", test_settle_from_env);
+  g_test_add_func ("/goodixtls-debug/post-finished-wait",
+                   test_post_finished_wait);
   return g_test_run ();
 }

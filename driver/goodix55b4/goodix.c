@@ -60,6 +60,7 @@ typedef struct
   GoodixNoneCallback  tls_callback;      /* pending handshake, or NULL */
   gpointer            tls_user_data;
   GoodixTlsDebug      tls_debug;         /* GOODIX55B4_TLS_DEBUG */
+  guint               tls_settle_ms;     /* read after our Finished, 0: none */
   gboolean            tls_rx_encrypted;  /* the device sent CCS (dump) */
   gboolean            tls_tx_encrypted;  /* we sent CCS (dump) */
 
@@ -1115,9 +1116,9 @@ tls_send_flight (FpDevice *dev, GBytes *flight, GError **error)
   return TRUE;
 }
 
-/* GOODIX55B4_TLS_DEBUG=wait-alert: what the device sent after our
- * Finished. Nothing (a timeout) is the expected outcome; an alert means it
- * rejected our flight. */
+/* What the device sent in the settle wait after our Finished
+ * (goodixtls-debug.h). Nothing (a timeout) is the expected outcome; an
+ * alert means it rejected our flight. */
 static void
 on_tls_after_finished_read (FpDevice *dev, guint8 *data, guint16 length,
                             gpointer user_data, GError *error)
@@ -1130,8 +1131,11 @@ on_tls_after_finished_read (FpDevice *dev, guint8 *data, guint16 length,
 
   if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
     {
-      fp_warn ("TLS: nothing from the device within %u ms of our Finished",
-               priv->tls_debug.wait_alert_ms);
+      if (priv->tls_debug.flags & GOODIX_TLS_DEBUG_WAIT_ALERT)
+        fp_warn ("TLS: nothing from the device within %u ms of our Finished",
+                 priv->tls_settle_ms);
+      else
+        fp_dbg ("TLS: session settled (%u ms)", priv->tls_settle_ms);
       g_clear_error (&error);
     }
   else if (error)
@@ -1207,10 +1211,9 @@ tls_handshake_feed (FpDevice *dev, const guint8 *data, guint16 length)
 
   if (!ok)
     tls_handshake_finish (dev, error);
-  else if (established &&
-           (priv->tls_debug.flags & GOODIX_TLS_DEBUG_WAIT_ALERT))
+  else if (established && priv->tls_settle_ms > 0)
     tls_read_with_timeout (dev, on_tls_after_finished_read,
-                           priv->tls_debug.wait_alert_ms);
+                           priv->tls_settle_ms);
   else if (established)
     goodix_send_tls_successfully_established (dev,
                                               on_tls_successfully_established,
@@ -1251,6 +1254,8 @@ goodix_tls (FpDevice *dev, GoodixNoneCallback callback, gpointer user_data)
       return;
     }
   priv->tls_debug = goodix_tls_debug_from_env ();
+  priv->tls_settle_ms = goodix_tls_post_finished_wait_ms (
+    &priv->tls_debug, goodix_tls_settle_from_env ());
   priv->tls_rx_encrypted = FALSE;
   priv->tls_tx_encrypted = FALSE;
   /* The zero PSK, or the Windows one from the key file. */

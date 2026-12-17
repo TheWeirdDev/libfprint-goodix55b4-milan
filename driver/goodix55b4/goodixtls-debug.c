@@ -216,6 +216,61 @@ goodix_tls_debug_from_env (void)
   return debug;
 }
 
+/* ---- settle wait ------------------------------------------------------- */
+
+gboolean
+goodix_tls_settle_parse (const char *value, guint *ms, GError **error)
+{
+  char *end = NULL;
+  guint64 n;
+
+  g_return_val_if_fail (ms != NULL, FALSE);
+
+  *ms = GOODIX_TLS_SETTLE_DEFAULT_MS;
+  if (!value || !*value)
+    return TRUE;
+  if (!g_ascii_isdigit (*value))
+    goto bad;
+  n = g_ascii_strtoull (value, &end, 10);
+  if (*end || n > GOODIX_TLS_DEBUG_WAIT_ALERT_MAX_MS)
+    goto bad;
+  *ms = (guint) n;
+  return TRUE;
+
+bad:
+  g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+               "%s wants 0..%u ms, got \"%s\"", GOODIX_TLS_SETTLE_ENV,
+               GOODIX_TLS_DEBUG_WAIT_ALERT_MAX_MS, value);
+  return FALSE;
+}
+
+guint
+goodix_tls_settle_from_env (void)
+{
+  const char *value = g_getenv (GOODIX_TLS_SETTLE_ENV);
+  g_autoptr(GError) error = NULL;
+  guint ms;
+
+  if (!goodix_tls_settle_parse (value, &ms, &error))
+    {
+      fp_warn ("Ignoring %s: %s; using %u ms", GOODIX_TLS_SETTLE_ENV,
+               error->message, ms);
+      return ms;
+    }
+  if (value && *value)
+    fp_warn ("%s=%u overrides the default %u ms", GOODIX_TLS_SETTLE_ENV, ms,
+             GOODIX_TLS_SETTLE_DEFAULT_MS);
+  return ms;
+}
+
+guint
+goodix_tls_post_finished_wait_ms (const GoodixTlsDebug *debug, guint settle_ms)
+{
+  if (debug && (debug->flags & GOODIX_TLS_DEBUG_WAIT_ALERT))
+    return debug->wait_alert_ms;
+  return settle_ms;
+}
+
 /* ---- records ----------------------------------------------------------- */
 
 GPtrArray *
