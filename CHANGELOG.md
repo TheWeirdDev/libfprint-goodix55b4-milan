@@ -3,6 +3,18 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
+## Unreleased
+
+- `GOODIX55B4_TLS_DEBUG` turns on TLS handshake diagnostics for firmware
+  that completes the handshake and then asks for a new one (27c6:55a4 on
+  firmware 10063, #17): `dump` logs every handshake record decoded and as
+  hex, `split` sends one record per USB pack, `no-etm`/`no-ems`/`no-ticket`
+  refuse those TLS extensions, and `wait-alert[=ms]` reads what the device
+  sends after our Finished before 0xd4. Off by default; nothing changes
+  without the variable.
+- An unexpected reply (for example an unsolicited 0xd0) is now logged with
+  the command that was waited for and the reply's payload.
+
 ## v1.94.100.m10 - 2026-12-11
 
 - A touch where the finger left the sensor before the image was read (a

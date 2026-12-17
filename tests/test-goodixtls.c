@@ -17,6 +17,7 @@
 
 #include "fp-device.h"
 #include "goodixtls.h"
+#include "goodixtls-debug.h"
 
 #define IMAGE_BYTES (108 * 88 / 4 * 6 + 4) /* GOODIX55B4_IMAGE_BYTES */
 
@@ -30,6 +31,11 @@ typedef struct
 
 static guint8 device_psk_fill;
 static const char *device_ciphers = "PSK-AES128-CBC-SHA256";
+/* What the sensor's ClientHello leaves out; a test clears it to play a
+ * firmware that offers these extensions. */
+#define DEVICE_DEFAULT_OPTIONS (SSL_OP_NO_EXTENDED_MASTER_SECRET | \
+                                SSL_OP_NO_ENCRYPT_THEN_MAC | SSL_OP_NO_TICKET)
+static uint64_t device_options = DEVICE_DEFAULT_OPTIONS;
 
 static unsigned int
 device_psk_cb (SSL *ssl, const char *hint, char *identity,
@@ -51,8 +57,7 @@ device_init (Device *d, guint8 psk_fill)
   g_assert_true (SSL_CTX_set_min_proto_version (d->ctx, TLS1_2_VERSION));
   g_assert_true (SSL_CTX_set_max_proto_version (d->ctx, TLS1_2_VERSION));
   g_assert_true (SSL_CTX_set_cipher_list (d->ctx, device_ciphers));
-  SSL_CTX_set_options (d->ctx, SSL_OP_NO_EXTENDED_MASTER_SECRET |
-                       SSL_OP_NO_ENCRYPT_THEN_MAC | SSL_OP_NO_TICKET);
+  SSL_CTX_set_options (d->ctx, device_options);
   SSL_CTX_set_psk_client_callback (d->ctx, device_psk_cb);
   d->ssl = SSL_new (d->ctx);
   d->rbio = BIO_new (BIO_s_mem ());
@@ -475,6 +480,173 @@ test_free_null (void)
   goodix_tls_server_free (NULL);
 }
 
+/* A device offering EMS, EtM and a session ticket (as a newer firmware
+ * might) against a server built with debug_flags. Returns the server's
+ * flights described, ServerHello flight first. */
+typedef struct
+{
+  gchar *server_hello;
+  gchar *server_finished;
+} Flights;
+
+static void
+flights_clear (Flights *f)
+{
+  g_free (f->server_hello);
+  g_free (f->server_finished);
+}
+
+static Flights
+handshake_offering_extensions (guint debug_flags)
+{
+  static const guint8 zero_psk[GOODIX_TLS_PSK_LENGTH] = { 0 };
+  g_autoptr(GError) error = NULL;
+  g_autoptr(GoodixTlsServer) s = goodix_tls_server_new_full (zero_psk,
+                                                             debug_flags,
+                                                             &error);
+  g_autoptr(GBytes) hello = NULL;
+  g_autoptr(GBytes) server_hello = NULL;
+  g_autoptr(GBytes) client_flight = NULL;
+  g_autoptr(GBytes) server_finished = NULL;
+  g_autoptr(GBytes) rest = NULL;
+  gboolean established, done, encrypted = FALSE;
+  Flights f;
+  Device d;
+
+  g_assert_no_error (error);
+  device_options = 0;
+  device_init (&d, 0x00);
+  device_options = DEVICE_DEFAULT_OPTIONS;
+
+  hello = device_step (&d, NULL, &done);
+  server_hello = server_feed (s, hello, 0, &established);
+  client_flight = device_step (&d, server_hello, &done);
+  server_finished = server_feed (s, client_flight, 0, &established);
+  g_assert_true (established);
+  rest = device_step (&d, server_finished, &done);
+  g_assert_true (done);
+  g_assert_true (goodix_tls_server_is_established (s));
+  /* Whatever was negotiated, images still decrypt. */
+  check_roundtrip (s, &d, IMAGE_BYTES);
+
+  f.server_hello = goodix_tls_describe_records (
+    g_bytes_get_data (server_hello, NULL), g_bytes_get_size (server_hello),
+    &encrypted);
+  f.server_finished = goodix_tls_describe_records (
+    g_bytes_get_data (server_finished, NULL),
+    g_bytes_get_size (server_finished), &encrypted);
+  device_clear (&d);
+  return f;
+}
+
+static void
+test_debug_default_accepts_extensions (void)
+{
+  Flights f = handshake_offering_extensions (0);
+
+  /* OpenSSL's default: echo all three and send a ticket. */
+  g_assert_nonnull (strstr (f.server_hello, "encrypt_then_mac"));
+  g_assert_nonnull (strstr (f.server_hello, "extended_master_secret"));
+  g_assert_nonnull (strstr (f.server_hello, "session_ticket"));
+  g_assert_nonnull (strstr (f.server_finished, "NewSessionTicket"));
+  g_assert_nonnull (strstr (f.server_finished, "ChangeCipherSpec"));
+  flights_clear (&f);
+}
+
+static void
+test_debug_switches_refuse_extensions (void)
+{
+  Flights f = handshake_offering_extensions (GOODIX_TLS_DEBUG_NO_ETM |
+                                             GOODIX_TLS_DEBUG_NO_EMS |
+                                             GOODIX_TLS_DEBUG_NO_TICKET);
+
+  g_assert_nonnull (strstr (f.server_hello, " ServerHello("));
+  g_assert_null (strstr (f.server_hello, "encrypt_then_mac"));
+  g_assert_null (strstr (f.server_hello, "extended_master_secret"));
+  g_assert_null (strstr (f.server_hello, "session_ticket"));
+  g_assert_null (strstr (f.server_finished, "NewSessionTicket"));
+  /* The final flight is CCS + an encrypted Finished, nothing else: 16 IV
+   * + (16 message + 32 MAC, padded to 64) = 80, the 91-byte flight
+   * (6 + 85) seen on the sensor. */
+  g_assert_cmpstr (f.server_finished, ==,
+                   "ChangeCipherSpec v0x0303 len 1\n"
+                   "Handshake v0x0303 len 80 (encrypted)");
+  flights_clear (&f);
+}
+
+static void
+test_debug_switches_one_at_a_time (void)
+{
+  Flights f = handshake_offering_extensions (GOODIX_TLS_DEBUG_NO_ETM);
+
+  g_assert_null (strstr (f.server_hello, "encrypt_then_mac"));
+  g_assert_nonnull (strstr (f.server_hello, "extended_master_secret"));
+  flights_clear (&f);
+
+  f = handshake_offering_extensions (GOODIX_TLS_DEBUG_NO_EMS);
+  g_assert_null (strstr (f.server_hello, "extended_master_secret"));
+  g_assert_nonnull (strstr (f.server_hello, "encrypt_then_mac"));
+  flights_clear (&f);
+
+  f = handshake_offering_extensions (GOODIX_TLS_DEBUG_NO_TICKET);
+  g_assert_null (strstr (f.server_finished, "NewSessionTicket"));
+  g_assert_nonnull (strstr (f.server_hello, "encrypt_then_mac"));
+  flights_clear (&f);
+
+  /* Flags that are not OpenSSL switches change nothing here. */
+  f = handshake_offering_extensions (GOODIX_TLS_DEBUG_DUMP |
+                                     GOODIX_TLS_DEBUG_SPLIT |
+                                     GOODIX_TLS_DEBUG_WAIT_ALERT);
+  g_assert_nonnull (strstr (f.server_finished, "NewSessionTicket"));
+  flights_clear (&f);
+}
+
+/* The sensor's own flight (no extensions): the switches are harmless, and
+ * the server's final flight splits into CCS and Finished (debug "split"). */
+static void
+test_debug_switches_with_sensor_hello (void)
+{
+  static const guint8 zero_psk[GOODIX_TLS_PSK_LENGTH] = { 0 };
+  g_autoptr(GError) error = NULL;
+  GoodixTlsServer *s = goodix_tls_server_new_full (
+    zero_psk, GOODIX_TLS_DEBUG_NO_ETM | GOODIX_TLS_DEBUG_NO_EMS |
+    GOODIX_TLS_DEBUG_NO_TICKET, &error);
+  g_autoptr(GoodixTlsServer) connected = NULL;
+  Device d;
+
+  g_assert_no_error (error);
+  connected = connect_server (s, &d, 0, 0x00);
+  check_roundtrip (connected, &d, IMAGE_BYTES);
+  device_clear (&d);
+}
+
+/* What the driver sees with wait-alert when the device drops the session
+ * after our Finished: an encrypted alert that decrypt() reports. */
+static void
+test_alert_after_finished (void)
+{
+  Device d;
+  g_autoptr(GoodixTlsServer) s = connect_pair (&d, 0);
+  g_autoptr(GBytes) alert = NULL;
+  g_autoptr(GError) error = NULL;
+  g_autofree gchar *described = NULL;
+  gboolean encrypted = TRUE;
+
+  g_assert_cmpint (SSL_shutdown (d.ssl), >=, 0);
+  alert = device_output (&d);
+  described = goodix_tls_describe_records (g_bytes_get_data (alert, NULL),
+                                           g_bytes_get_size (alert),
+                                           &encrypted);
+  g_assert_true (g_str_has_prefix (described, "Alert v0x0303 len "));
+  g_assert_nonnull (strstr (described, "(encrypted)"));
+  g_assert_null (goodix_tls_server_decrypt (s, g_bytes_get_data (alert, NULL),
+                                            g_bytes_get_size (alert),
+                                            &error));
+  g_assert_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
+  g_assert_false (goodix_tls_server_is_established (s));
+  device_clear (&d);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -511,6 +683,16 @@ main (int argc, char **argv)
   g_test_add_func ("/goodixtls/corrupted-record", test_corrupted_record);
   g_test_add_func ("/goodixtls/free-null", test_free_null);
   g_test_add_func ("/goodixtls/cipher-restricted", test_cipher_restricted);
+  g_test_add_func ("/goodixtls/debug-default-accepts-extensions",
+                   test_debug_default_accepts_extensions);
+  g_test_add_func ("/goodixtls/debug-switches-refuse-extensions",
+                   test_debug_switches_refuse_extensions);
+  g_test_add_func ("/goodixtls/debug-switches-one-at-a-time",
+                   test_debug_switches_one_at_a_time);
+  g_test_add_func ("/goodixtls/debug-switches-with-sensor-hello",
+                   test_debug_switches_with_sensor_hello);
+  g_test_add_func ("/goodixtls/alert-after-finished",
+                   test_alert_after_finished);
   ret = g_test_run ();
   g_unlink (key_file);
   return ret;

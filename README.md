@@ -380,3 +380,21 @@ Set like `GOODIX55B4_STUDY_POLICY` above (for fprintd, with
   the sensor. The default is the one the 55b4/5584 firmware uses,
   `PSK-AES128-CBC-SHA256`; if a firmware fails the handshake with
   "no shared cipher", try `PSK`.
+- `GOODIX55B4_TLS_DEBUG=<switch>,<switch>,...`: TLS handshake diagnostics
+  for firmware whose handshake does not behave like the 55b4's (#17). Off by
+  default; an unknown switch turns the whole variable off with a warning.
+  - `dump`: log every handshake record in both directions, decoded
+    (ClientHello/ServerHello cipher suites, session ID and extensions;
+    alerts) and as hex. The PSK is never sent, so the log holds no secret.
+  - `split`: send each record of our flights in its own USB pack
+    (ServerHello and ServerHelloDone, then ChangeCipherSpec and Finished)
+    instead of one pack per flight.
+  - `no-etm`, `no-ems`, `no-ticket`: refuse encrypt-then-MAC, the extended
+    master secret and session tickets if the firmware offers them.
+  - `wait-alert` or `wait-alert=<ms>` (1–5000, default 300): after our
+    Finished, wait for a TLS record from the device before sending 0xd4.
+    Nothing arriving is the normal case; an alert there means the firmware
+    rejected our Finished, and activation fails with its reason.
+
+  Example: `GOODIX55B4_TLS_DEBUG=dump,wait-alert G_MESSAGES_DEBUG=all
+  img-capture`.
