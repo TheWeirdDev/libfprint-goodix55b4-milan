@@ -44,6 +44,15 @@ GoodixTlsServer *goodix_tls_server_new_with_psk (
   const guint8 psk[GOODIX_TLS_PSK_LENGTH],
   GError     **error);
 
+/* A server using the given PSK, with the GOODIX55B4_TLS_DEBUG OpenSSL
+ * switches in debug_flags (GoodixTlsDebugFlags: GOODIX_TLS_DEBUG_NO_ETM,
+ * _NO_EMS, _NO_TICKET; other flags are ignored here). debug_flags 0 is
+ * goodix_tls_server_new_with_psk(). */
+GoodixTlsServer *goodix_tls_server_new_full (
+  const guint8 psk[GOODIX_TLS_PSK_LENGTH],
+  guint        debug_flags,
+  GError     **error);
+
 void goodix_tls_server_free (GoodixTlsServer *self);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC (GoodixTlsServer, goodix_tls_server_free)

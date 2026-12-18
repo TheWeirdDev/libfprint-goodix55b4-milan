@@ -32,6 +32,7 @@
 #include "goodix.h"
 #include "goodix_proto.h"
 #include "goodixtls.h"
+#include "goodixtls-debug.h"
 #include "goodix55b4-secrets.h"
 
 typedef struct
@@ -58,6 +59,10 @@ typedef struct
 
   GoodixNoneCallback  tls_callback;      /* pending handshake, or NULL */
   gpointer            tls_user_data;
+  GoodixTlsDebug      tls_debug;         /* GOODIX55B4_TLS_DEBUG */
+  guint               tls_settle_ms;     /* read after our Finished, 0: none */
+  gboolean            tls_rx_encrypted;  /* the device sent CCS (dump) */
+  gboolean            tls_tx_encrypted;  /* we sent CCS (dump) */
 
   GCancellable       *transfer_cancel_tkn;
   gboolean            inited;
@@ -362,7 +367,14 @@ goodix_receive_protocol (FpDevice *dev, guint8 *data, guint32 length)
 
   if (priv->cmd != cmd)
     {
-      fp_warn ("Invalid protocol command: 0x%02x", cmd);
+      /* The payload says why, e.g. the reason byte of an unsolicited
+       * 0xd0 (the MCU asking for a new TLS session, issue #17). */
+      g_autofree gchar *hex = goodix_tls_hex (payload,
+                                              MIN (payload_len, 32));
+
+      fp_warn ("Invalid protocol command: 0x%02x (waiting for 0x%02x, "
+               "payload %u bytes: %s%s)", cmd, priv->cmd, payload_len, hex,
+               payload_len > 32 ? "..." : "");
       return;
     }
 
@@ -1002,22 +1014,158 @@ on_tls_handshake_read (FpDevice *dev, guint8 *data, guint16 length,
   tls_handshake_feed (dev, data, length);
 }
 
+/* Waits up to timeout_ms for the next TLS pack from the device. */
 static void
-tls_handshake_read_next (FpDevice *dev)
+tls_read_with_timeout (FpDevice *dev, GoodixTlsCallback callback,
+                       guint timeout_ms)
 {
   FpiDeviceGoodixTls *self = FPI_DEVICE_GOODIXTLS (dev);
   FpiDeviceGoodixTlsPrivate *priv =
     fpi_device_goodixtls_get_instance_private (self);
 
-  goodix_read_tls (dev, on_tls_handshake_read, NULL);
+  goodix_read_tls (dev, callback, NULL);
   g_clear_pointer (&priv->timeout, g_source_destroy);
-  priv->timeout = fpi_device_add_timeout (dev, GOODIX_TLS_HANDSHAKE_TIMEOUT_MS,
+  priv->timeout = fpi_device_add_timeout (dev, timeout_ms,
                                           goodix_receive_timeout_cb, NULL,
                                           NULL);
   /* count from now, not from the main loop's cached time */
   g_source_set_ready_time (priv->timeout,
                            g_get_monotonic_time () +
-                           GOODIX_TLS_HANDSHAKE_TIMEOUT_MS * G_GINT64_CONSTANT (1000));
+                           timeout_ms * G_GINT64_CONSTANT (1000));
+}
+
+static void
+tls_handshake_read_next (FpDevice *dev)
+{
+  tls_read_with_timeout (dev, on_tls_handshake_read,
+                         GOODIX_TLS_HANDSHAKE_TIMEOUT_MS);
+}
+
+/* GOODIX55B4_TLS_DEBUG=dump: the records and their bytes. */
+static void
+tls_dump (FpDevice *dev, const char *direction, const guint8 *data,
+          gsize length)
+{
+  FpiDeviceGoodixTls *self = FPI_DEVICE_GOODIXTLS (dev);
+  FpiDeviceGoodixTlsPrivate *priv =
+    fpi_device_goodixtls_get_instance_private (self);
+  gboolean *encrypted;
+  g_autofree gchar *records = NULL;
+  g_autofree gchar *hex = NULL;
+
+  if (!(priv->tls_debug.flags & GOODIX_TLS_DEBUG_DUMP))
+    return;
+  encrypted = g_str_equal (direction, "device->host") ?
+              &priv->tls_rx_encrypted : &priv->tls_tx_encrypted;
+  records = goodix_tls_describe_records (data, length, encrypted);
+  hex = goodix_tls_hex (data, length);
+  fp_warn ("TLS %s, %zu bytes:\n%s\nhex: %s", direction, length, records,
+           hex);
+}
+
+/* Sends a server flight: one pack, or one pack per record with
+ * GOODIX55B4_TLS_DEBUG=split. */
+static gboolean
+tls_send_flight (FpDevice *dev, GBytes *flight, GError **error)
+{
+  FpiDeviceGoodixTls *self = FPI_DEVICE_GOODIXTLS (dev);
+  FpiDeviceGoodixTlsPrivate *priv =
+    fpi_device_goodixtls_get_instance_private (self);
+  g_autoptr(GPtrArray) records = NULL;
+  gsize size = 0;
+  const guint8 *bytes = g_bytes_get_data (flight, &size);
+
+  tls_dump (dev, "host->device", bytes, size);
+  if (!(priv->tls_debug.flags & GOODIX_TLS_DEBUG_SPLIT))
+    {
+      if (size > G_MAXUINT16)
+        {
+          g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
+                       "TLS flight too long (%zu bytes)", size);
+          return FALSE;
+        }
+      return goodix_send_pack (dev, GOODIX_FLAGS_TLS, (guint8 *) bytes, size,
+                               NULL, error);
+    }
+
+  records = goodix_tls_split_records (bytes, size, error);
+  if (!records)
+    {
+      g_prefix_error (error, "Cannot split our TLS flight: ");
+      return FALSE;
+    }
+  for (guint i = 0; i < records->len; i++)
+    {
+      gsize record_size = 0;
+      const guint8 *record = g_bytes_get_data (records->pdata[i],
+                                               &record_size);
+
+      /* One record is at most 5 + 0xffff bytes. */
+      if (record_size > G_MAXUINT16)
+        {
+          g_set_error (error, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO,
+                       "TLS record too long (%zu bytes)", record_size);
+          return FALSE;
+        }
+      fp_dbg ("TLS: record %u/%u in its own pack (%zu bytes)", i + 1,
+              records->len, record_size);
+      if (!goodix_send_pack (dev, GOODIX_FLAGS_TLS, (guint8 *) record,
+                             record_size, NULL, error))
+        return FALSE;
+    }
+  return TRUE;
+}
+
+/* What the device sent in the settle wait after our Finished
+ * (goodixtls-debug.h). Nothing (a timeout) is the expected outcome; an
+ * alert means it rejected our flight. */
+static void
+on_tls_after_finished_read (FpDevice *dev, guint8 *data, guint16 length,
+                            gpointer user_data, GError *error)
+{
+  FpiDeviceGoodixTls *self = FPI_DEVICE_GOODIXTLS (dev);
+  FpiDeviceGoodixTlsPrivate *priv =
+    fpi_device_goodixtls_get_instance_private (self);
+  g_autoptr(GBytes) plain = NULL;
+  GError *tls_error = NULL;
+
+  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
+    {
+      if (priv->tls_debug.flags & GOODIX_TLS_DEBUG_WAIT_ALERT)
+        fp_warn ("TLS: nothing from the device within %u ms of our Finished",
+                 priv->tls_settle_ms);
+      else
+        fp_dbg ("TLS: session settled (%u ms)", priv->tls_settle_ms);
+      g_clear_error (&error);
+    }
+  else if (error)
+    {
+      tls_handshake_finish (dev, error);
+      return;
+    }
+  else
+    {
+      tls_dump (dev, "device->host", data, length);
+      fp_warn ("TLS: %u bytes from the device after our Finished", length);
+      plain = priv->tls_hop ?
+              goodix_tls_server_decrypt (priv->tls_hop, data, length,
+                                         &tls_error) : NULL;
+      if (!plain)
+        {
+          GError *report = fpi_device_error_new_msg (
+            FP_DEVICE_ERROR_PROTO, "Device answered our TLS Finished: %s",
+            tls_error ? tls_error->message : "no TLS session");
+
+          g_clear_error (&tls_error);
+          tls_handshake_finish (dev, report);
+          return;
+        }
+      fp_warn ("TLS: %zu bytes of application data after our Finished "
+               "(ignored)", g_bytes_get_size (plain));
+    }
+  goodix_send_tls_successfully_established (dev,
+                                            on_tls_successfully_established,
+                                            NULL);
 }
 
 static void
@@ -1038,22 +1186,16 @@ tls_handshake_feed (FpDevice *dev, const guint8 *data, guint16 length)
       return;
     }
 
+  tls_dump (dev, "device->host", data, length);
   ok = goodix_tls_server_handshake (priv->tls_hop, data, length, &output,
                                     &established, &error);
   if (output)
     {
-      gsize size = 0;
-      const guint8 *bytes = g_bytes_get_data (output, &size);
       GError *send_error = NULL;
 
-      fp_dbg ("TLS: %u bytes from the device, sending %zu", length, size);
-      if (size > G_MAXUINT16)
-        send_error = fpi_device_error_new_msg (FP_DEVICE_ERROR_PROTO,
-                                               "TLS flight too long (%zu bytes)",
-                                               size);
-      else
-        goodix_send_pack (dev, GOODIX_FLAGS_TLS, (guint8 *) bytes, size, NULL,
-                          &send_error);
+      fp_dbg ("TLS: %u bytes from the device, sending %zu", length,
+              g_bytes_get_size (output));
+      tls_send_flight (dev, output, &send_error);
       if (send_error)
         {
           if (ok)
@@ -1069,6 +1211,9 @@ tls_handshake_feed (FpDevice *dev, const guint8 *data, guint16 length)
 
   if (!ok)
     tls_handshake_finish (dev, error);
+  else if (established && priv->tls_settle_ms > 0)
+    tls_read_with_timeout (dev, on_tls_after_finished_read,
+                           priv->tls_settle_ms);
   else if (established)
     goodix_send_tls_successfully_established (dev,
                                               on_tls_successfully_established,
@@ -1108,9 +1253,14 @@ goodix_tls (FpDevice *dev, GoodixNoneCallback callback, gpointer user_data)
                   FP_DEVICE_ERROR_GENERAL, "TLS session already started"));
       return;
     }
+  priv->tls_debug = goodix_tls_debug_from_env ();
+  priv->tls_settle_ms = goodix_tls_post_finished_wait_ms (
+    &priv->tls_debug, goodix_tls_settle_from_env ());
+  priv->tls_rx_encrypted = FALSE;
+  priv->tls_tx_encrypted = FALSE;
   /* The zero PSK, or the Windows one from the key file. */
-  priv->tls_hop = goodix_tls_server_new_with_psk (goodix55b4_psk (),
-                                                  &error);
+  priv->tls_hop = goodix_tls_server_new_full (goodix55b4_psk (),
+                                              priv->tls_debug.flags, &error);
   if (!priv->tls_hop)
     {
       fp_err ("failed to init tls server: %s", error->message);
