@@ -17,6 +17,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DRIVER = "goodix55b4"
+# USB product IDs (vendor 27c6) the driver handles, lower-case hex. Keep in
+# step with id_table in driver/goodix55b4/goodix55b4.c.
+PIDS = ("55b4", "5584", "55a4")
 
 
 def edit(path, fn):
@@ -88,22 +91,23 @@ def main():
     # The devices are no longer "unsupported"
     p = os.path.join(lf, "libfprint", "fprint-list-udev-hwdb.c")
     edit(p, lambda t: re.sub(
-        r"\n\s*\{ \.vid = 0x27c6, \.pid = 0x(?:55b4|5584) \},", "", t))
+        r"\n\s*\{ \.vid = 0x27c6, \.pid = 0x(?:%s) \}," % "|".join(PIDS),
+        "", t))
 
     p = os.path.join(lf, "data", "autosuspend.hwdb")
 
     def hwdb(t):
         # Generator format: all matching USB lines, then one key block.
-        supported = ("# Supported by libfprint driver %s\n"
-                     "usb:v27C6p55B4*\n"
-                     "usb:v27C6p5584*\n"
-                     " ID_AUTOSUSPEND=1\n ID_PERSIST=0\n\n" % DRIVER)
-        # Drop our block (any earlier layout) and both PIDs from the
+        usb_lines = "".join("usb:v27C6p%s*\n" % pid.upper() for pid in PIDS)
+        supported = ("# Supported by libfprint driver %s\n" % DRIVER +
+                     usb_lines + " ID_AUTOSUSPEND=1\n ID_PERSIST=0\n\n")
+        pids_re = "|".join(pid.upper() for pid in PIDS)
+        # Drop our block (any earlier layout) and every PID from the
         # unsupported lists, then insert the current block once.
         t = re.sub(r"# Supported by libfprint driver %s\n" % DRIVER +
-                   r"(?:usb:v27C6p(?:55B4|5584)\*\n)*"
+                   r"(?:usb:v27C6p(?:%s)\*\n)*" % pids_re +
                    r"(?: ID_AUTOSUSPEND=1\n ID_PERSIST=0\n\n)?", "", t)
-        t = re.sub(r"\nusb:v27C6p(?:55B4|5584)\*", "", t)
+        t = re.sub(r"\nusb:v27C6p(?:%s)\*" % pids_re, "", t)
         anchor = "# Supported by libfprint driver goodixmoc\n"
         if anchor not in t:
             sys.exit("%s: anchor not found" % p)

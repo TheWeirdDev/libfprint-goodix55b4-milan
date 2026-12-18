@@ -52,14 +52,16 @@ export_driver() {
     cp -a "$ROOT/driver" "$ROOT/scripts" "$ROOT/LICENSE" "$1/"
 }
 
-# integrate.py must have moved 55b4/5584 from libfprint's "unsupported"
+# integrate.py must have moved 55b4/5584/55a4 from libfprint's "unsupported"
 # list to the goodix55b4 driver in the libfprint tree $1.
 check_integration() {
     grep -q '^usb:v27C6p55B4' "$1/data/autosuspend.hwdb" ||
         die "55b4 missing from autosuspend.hwdb"
     grep -q '^usb:v27C6p5584' "$1/data/autosuspend.hwdb" ||
         die "5584 missing from autosuspend.hwdb"
-    if grep -qE '0x(55b4|5584)' "$1/libfprint/fprint-list-udev-hwdb.c"; then
-        die "55b4/5584 still listed as unsupported"
+    grep -q '^usb:v27C6p55A4' "$1/data/autosuspend.hwdb" ||
+        die "55a4 missing from autosuspend.hwdb"
+    if grep -qE '0x(55b4|5584|55a4)' "$1/libfprint/fprint-list-udev-hwdb.c"; then
+        die "55b4/5584/55a4 still listed as unsupported"
     fi
 }

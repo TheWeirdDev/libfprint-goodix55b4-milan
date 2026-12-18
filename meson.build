@@ -53,7 +53,7 @@ if dataset != ''
   test_env.set('GOODIX55B4_DATASET', dataset)
 endif
 
-foreach t : ['goodixtls', 'goodix-proto', 'goodix55b4-calib',
+foreach t : ['goodixtls', 'goodixtls-debug', 'goodix-proto', 'goodix55b4-calib',
              'goodix55b4-baseline', 'goodix55b4-firmware', 'goodix55b4-secrets',
              'goodix55b4-outcome',
              'goodix55b4-state', 'goodix55b4-study', 'goodix55b4-writer',
@@ -80,3 +80,25 @@ exe = executable('test-goodix-cmd',
   build_rpath: lf_build / 'libfprint',
 )
 test('goodix-cmd', exe, env: test_env, protocol: 'tap', timeout: 30)
+
+# Python tools and scripts (no libfprint symbols needed). test_integrate.py
+# edits the pinned libfprint release's files, read from the git checkout.
+python = find_program('python3')
+test('probe-55x4', python,
+  args: ['-I', files('tests/test_probe_55x4.py')], timeout: 30)
+integrate_env = environment()
+integrate_env.set('LIBFPRINT_SRC', lf_src)
+test('integrate', python,
+  args: ['-I', files('tests/test_integrate.py')], env: integrate_env,
+  timeout: 60)
+
+# Which driver a USB ID binds to, under umockdev with the sysfs record of a
+# real 27c6:55a4 (tests/test_usb_ids.py). Skipped without umockdev-run.
+enum = executable('goodix55b4-enum', 'tests/goodix55b4-enum.c',
+  c_args: lf_inc,
+  dependencies: deps,
+  build_rpath: lf_build / 'libfprint',
+)
+test('usb-ids', python,
+  args: ['-I', files('tests/test_usb_ids.py'), enum], env: test_env,
+  timeout: 120)

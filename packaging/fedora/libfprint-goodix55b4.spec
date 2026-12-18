@@ -1,5 +1,5 @@
 # Upstream libfprint with all of its drivers plus goodix55b4 (Goodix
-# 27c6:55b4/5584, native Milan matcher). A drop-in replacement for Fedora's
+# 27c6:55b4/5584/55a4, native Milan matcher). A drop-in replacement for Fedora's
 # libfprint (and, with the -devel subpackage, libfprint-devel); fprintd uses
 # it directly.
 #
@@ -22,7 +22,7 @@
 Name:           libfprint-goodix55b4
 Version:        %{pkgver}
 Release:        1%{?dist}
-Summary:        libfprint with the Goodix 27c6:55b4/5584 driver using the native Milan matcher
+Summary:        libfprint with the Goodix 27c6:55b4/5584/55a4 driver using the native Milan matcher
 # libfprint/nbis is NIST-PD, as in Fedora's libfprint.
 License:        LGPL-2.1-or-later AND NIST-PD
 URL:            https://github.com/TheWeirdDev/libfprint-goodix55b4-milan
@@ -78,7 +78,7 @@ python3 -I goodix55b4-milan/scripts/integrate.py .
 # drivers=all adds the virtual drivers (used by the tests here and by
 # fprintd's), as in every distribution's build. Explicit udev paths: no
 # udev.pc needed. The hwdb is forced on because systemd's copy does not mark
-# 55b4/5584 as supported.
+# 55b4/5584/55a4 as supported.
 %meson \
     -Ddrivers=all -Dintrospection=true \
     -Dudev_rules=enabled -Dudev_rules_dir=%{_udevrulesdir} \
@@ -95,12 +95,13 @@ for e in %{examples}; do
 done
 
 %check
-# integrate.py must have moved 55b4/5584 from the "unsupported" list to the
+# integrate.py must have moved 55b4/5584/55a4 from the "unsupported" list to the
 # goodix55b4 driver.
 grep -q '^usb:v27C6p55B4' data/autosuspend.hwdb
 grep -q '^usb:v27C6p5584' data/autosuspend.hwdb
-if grep -qE '0x(55b4|5584)' libfprint/fprint-list-udev-hwdb.c; then
-    echo "55b4/5584 still listed as unsupported" >&2
+grep -q '^usb:v27C6p55A4' data/autosuspend.hwdb
+if grep -qE '0x(55b4|5584|55a4)' libfprint/fprint-list-udev-hwdb.c; then
+    echo "55b4/5584/55a4 still listed as unsupported" >&2
     exit 1
 fi
 %meson_test

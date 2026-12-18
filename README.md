@@ -1,7 +1,7 @@
 # libfprint-goodix55b4-milan
 
-Fingerprint driver for the **Goodix 27c6:55b4** and **27c6:5584** sensors
-(108×88) for libfprint, with Goodix's Milan matcher ported to native C (no
+Fingerprint driver for the **Goodix 27c6:55b4**, **27c6:5584** and
+**27c6:55a4** sensors (108×88) for libfprint, with Goodix's Milan matcher ported to native C (no
 Windows DLL). In testing, identification succeeds on the first
 attempt 95% of the time, against 71% for the SIGFM matcher, with no false
 accepts on the test set.
@@ -143,7 +143,20 @@ sensor's existing PSK, so Windows will no longer pair with it.**
     sudo systemctl stop fprintd
     sudo python3 tools/capture_dataset_55b4.py /tmp/out --finger test --touches 1 --write-zero-psk
 
-(It finds either `27c6:55b4` or `27c6:5584`.)
+(It finds `27c6:55b4`, `27c6:5584` or `27c6:55a4`.)
+
+**27c6:55a4** (Lenovo ThinkBook 14/15 G2 ITL, 14/15-IIL) is the same 55x4
+part as far as goodix-fp-dump knows (same IAP, firmware, config and PSK
+flags), and one ThinkBook 14 G2 ITL reads the 55b4's chip ID
+(`0x00220ca1`). On that unit (firmware `..._10063`, Windows PSK) capture,
+enroll and verify work. That firmware needs a short wait after the TLS
+handshake before the session is confirmed; the driver waits 50 ms by
+default (`GOODIX55B4_TLS_SETTLE_MS`, #17), and with no wait the image
+request fails with 0xd0. The driver checks the chip ID and refuses a die
+other than the 55b4's, so a mismatch fails with "Unsupported sensor chip"
+rather than misbehaving.
+Before writing anything, read the sensor with `tools/probe_55x4.py`
+(read-only) and report its output.
 
 Requires `python-pyusb` and `python-cryptography`. The script is the same
 tool used to record the evaluation dataset.
@@ -372,6 +385,9 @@ Set like `GOODIX55B4_STUDY_POLICY` above (for fprintd, with
 - `GOODIX55B4_LIFT_CHECK=0`: match images even when the finger had already
   left the sensor as the image was read. By default such a touch gets a
   "touch too short" retry, which does not use up one of PAM's tries.
+- `GOODIX55B4_QUALITY_RETRY=0`: report a no-match on a poor image (engine
+  quality below 60) as a no-match. By default the first two of these per
+  fprintd claim are retries, which do not use up one of PAM's tries.
 
 - `GOODIX55B4_LAX_CHECKSUM=1`: accept USB packs with a bad header checksum and
   images whose CRC does not match. By default such data is dropped (packs) or
@@ -380,3 +396,26 @@ Set like `GOODIX55B4_STUDY_POLICY` above (for fprintd, with
   the sensor. The default is the one the 55b4/5584 firmware uses,
   `PSK-AES128-CBC-SHA256`; if a firmware fails the handshake with
   "no shared cipher", try `PSK`.
+- `GOODIX55B4_TLS_SETTLE_MS=<0..5000>`: how long the driver reads from the
+  sensor after its TLS Finished before confirming the session with 0xd4
+  (default 50). Firmware 10063 (27c6:55a4) drops the session when 0xd4
+  comes within about 3 ms (#17). `0` sends 0xd4 at once, as before this setting
+  existed. `GOODIX55B4_TLS_DEBUG=wait-alert=<ms>` takes precedence.
+- `GOODIX55B4_TLS_DEBUG=<switch>,<switch>,...`: TLS handshake diagnostics
+  for firmware whose handshake does not behave like the 55b4's (#17). Off by
+  default; an unknown switch turns the whole variable off with a warning.
+  - `dump`: log every handshake record in both directions, decoded
+    (ClientHello/ServerHello cipher suites, session ID and extensions;
+    alerts) and as hex. The PSK is never sent, so the log holds no secret.
+  - `split`: send each record of our flights in its own USB pack
+    (ServerHello and ServerHelloDone, then ChangeCipherSpec and Finished)
+    instead of one pack per flight.
+  - `no-etm`, `no-ems`, `no-ticket`: refuse encrypt-then-MAC, the extended
+    master secret and session tickets if the firmware offers them.
+  - `wait-alert` or `wait-alert=<ms>` (1–5000, default 300): after our
+    Finished, wait for a TLS record from the device before sending 0xd4.
+    Nothing arriving is the normal case; an alert there means the firmware
+    rejected our Finished, and activation fails with its reason.
+
+  Example: `GOODIX55B4_TLS_DEBUG=dump,wait-alert G_MESSAGES_DEBUG=all
+  img-capture`.

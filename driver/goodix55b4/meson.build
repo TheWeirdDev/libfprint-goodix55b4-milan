@@ -12,6 +12,7 @@ goodix55b4_sources = files(
     'goodix_cmd.c',
     'goodix_proto.c',
     'goodixtls.c',
+    'goodixtls-debug.c',
     'milan/antifake/classifier.c',
     'milan/antifake/construction.c',
     'milan/antifake/feature.c',

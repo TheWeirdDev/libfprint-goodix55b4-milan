@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture a raw-frame test set from a Goodix 27c6:55b4/5584 (zero PSK) for milan-cli.
+"""Capture a raw-frame test set from a Goodix 27c6:55b4/5584/55a4 (zero PSK) for milan-cli.
 
 Based on goodix_55b4_nofw_0psk.py, but headless, and it never changes the PSK
 unless --write-zero-psk is given. Finger detection uses the dynamic FDT rules
@@ -32,9 +32,10 @@ import usb.core
 import usb.util
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gx_fdt import clamp, forced_up_table, legacy_up_table, up_table  # noqa: E402
 from gx_tls import PskServer, TlsError  # noqa: E402
 
-VID, PIDS = 0x27C6, (0x55B4, 0x5584)
+VID, PIDS = 0x27C6, (0x55B4, 0x5584, 0x55A4)
 ROWS, COLS = 88, 108
 PIXELS = ROWS * COLS
 IMAGE_BYTES = PIXELS // 4 * 6 + 4  # packed 12-bit + 4-byte checksum = 14260
@@ -74,7 +75,7 @@ class Device:
         self.events = events
         self.dev = find_sensor()
         if self.dev is None:
-            sys.exit("27c6:55b4 or 27c6:5584 not found")
+            sys.exit("27c6:55b4, 27c6:5584 or 27c6:55a4 not found")
         if usb_reset:
             # Clears a wedged MCU/FDT state left by an interrupted session
             # (55a2 driver experience). The device re-enumerates; find it again.
@@ -82,7 +83,7 @@ class Device:
             time.sleep(2)
             self.dev = find_sensor()
             if self.dev is None:
-                sys.exit("27c6:55b4/5584 did not come back after USB reset")
+                sys.exit("27c6:55b4/5584/55a4 did not come back after USB reset")
         if self.dev.is_kernel_driver_active(0):
             self.dev.detach_kernel_driver(0)
         self.dev.set_configuration()
@@ -219,8 +220,13 @@ class Device:
         vals = struct.unpack_from("<12H", payload, 4)
         return irq, touch, [v >> 1 for v in vals]
 
-    def fdt(self, cmd, op, thresholds, timeout_ms):
-        _, ev = self.send(cmd, self.fdt_payload(op, thresholds), 2, timeout_ms)
+    def fdt(self, cmd, op, thresholds, timeout_ms, ack_timeout_ms=None):
+        """Arm an FDT command and wait for its event reply. ack_timeout_ms
+        (default timeout_ms) bounds the immediate ack separately, so a short
+        event timeout leaves the pack stream in sync when it expires."""
+        self._write(self._cmd(cmd, self.fdt_payload(op, thresholds)))
+        self._read(timeout_ms if ack_timeout_ms is None else ack_timeout_ms)
+        ev = self._read(timeout_ms)
         pl = self.payload(ev)
         irq, touch, vals = self.parse_fdt(pl)
         self.log("fdt", cmd="%02x" % cmd, sent=list(thresholds), irq="0x%04x" % irq,
@@ -271,10 +277,7 @@ IRQ_TOUCH = 0x0002     # finger down / touched
 IRQ_BASELINE = 0x0080  # MCU reports baseline drift on a 0x32 wait (no finger)
 IRQ_UP = 0x0200        # finger lifted
 MAX_REARMS = 50
-
-
-def clamp(values):
-    return [max(1, min(0xFE, v)) for v in values]
+UP_WATCHDOG_MS = 3000  # driver: GOODIX55B4_FDT_UP_WATCHDOG_MS
 
 
 def wait_finger_down(dev, down):
@@ -293,10 +296,27 @@ def wait_finger_down(dev, down):
     raise RuntimeError("no finger-down after %d re-arms" % MAX_REARMS)
 
 
-def wait_finger_up(dev, up):
-    """Arm 0x34 until the finger lifts. Returns the next DOWN table."""
+def wait_finger_up(dev, up, watchdog=True):
+    """Arm 0x34 until the finger lifts. Returns the next DOWN table.
+
+    With watchdog, a wait that gets no event in UP_WATCHDOG_MS is re-armed
+    once with the all-untouched table, which the MCU answers at once (driver
+    up_watchdog_cb). A finger still resting then becomes the DOWN table and
+    its lift arrives as a baseline refresh in wait_finger_down."""
+    forced = False
     for _ in range(MAX_REARMS):
-        irq, _touch, vals = dev.fdt(CMD_FDT_UP, OP_FDT_UP, up, 60000)
+        timeout = UP_WATCHDOG_MS if watchdog and not forced else 60000
+        try:
+            irq, _touch, vals = dev.fdt(CMD_FDT_UP, OP_FDT_UP, up, timeout,
+                                        ack_timeout_ms=10000)
+        except usb.core.USBTimeoutError:
+            if not watchdog or forced:
+                raise
+            forced = True
+            up = forced_up_table(FDT_UP_DELTA)
+            dev.log("fdt-rearm", reason="up-watchdog", up=up)
+            print(" (no lift event, forcing)", end="", flush=True)
+            continue
         if irq & IRQ_UP:
             return clamp(vals)
         dev.log("fdt-rearm", reason="up-unexpected-irq", irq="0x%04x" % irq)
@@ -316,6 +336,9 @@ def main():
                     help="skip the USB reset at start")
     ap.add_argument("--try-txoff", action="store_true",
                     help="also send 0x20 '81 00' once and save the reply")
+    ap.add_argument("--legacy-up-table", action="store_true",
+                    help="old finger-up rule (pressed + delta on every channel, "
+                         "no lift watchdog); hangs on partial touches")
     ap.add_argument("--write-zero-psk", action="store_true",
                     help="provision the zero PSK if the device has another one")
     args = ap.parse_args()
@@ -382,7 +405,11 @@ def main():
                 print(" captured (finger already lifted)")
                 continue
             print(" captured, lift finger...", end="", flush=True)
-            down = wait_finger_up(dev, clamp(v + FDT_UP_DELTA for v in pressed))
+            if args.legacy_up_table:
+                up = legacy_up_table(pressed, FDT_UP_DELTA)
+            else:
+                up = up_table(pressed, touch, FDT_UP_DELTA)
+            down = wait_finger_up(dev, up, watchdog=not args.legacy_up_table)
             print(" ok")
     finally:
         dev.close()

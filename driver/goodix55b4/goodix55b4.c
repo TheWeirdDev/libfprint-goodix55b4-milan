@@ -1,5 +1,6 @@
 /*
- * Goodix 27c6:55b4 and 27c6:5584 driver for libfprint — native Milan matching
+ * Goodix 27c6:55b4, 27c6:5584 and 27c6:55a4 driver for libfprint — native
+ * Milan matching
  *
  * Protocol layer: goodix.c / goodix_cmd.c / goodix_proto.c / goodixtls.c from the
  * goodixtls55x4 driver. Matching: the native Milan engine (milan/, vendored
@@ -59,6 +60,8 @@ struct _FpiDeviceGoodix55b4
   gboolean           setup_stale;
   gboolean           baseline_check;   /* GOODIX55B4_BASELINE_CHECK, per open */
   gboolean           lift_check;       /* GOODIX55B4_LIFT_CHECK, per open */
+  gboolean           quality_retry;    /* GOODIX55B4_QUALITY_RETRY, per open */
+  guint              quality_retries_left; /* this open (goodix55b4-outcome.h) */
   gboolean           have_baseline_ref;
   Goodix55b4Baseline baseline_ref;     /* last clear FDT reading of this unit */
   Goodix55b4Writer  *baseline_writer;  /* writes baseline_ref, per open */
@@ -99,9 +102,16 @@ G_DEFINE_TYPE (FpiDeviceGoodix55b4, fpi_device_goodix55b4,
 
 static const FpIdEntry id_table[] = {
   /* 55b4 and 5584 are the same Milan die (chip ID 0x00220ca1), the same
-   * firmware and the same zero-PSK protocol; only the USB PID differs. */
+   * firmware and the same zero-PSK protocol; only the USB PID differs.
+   * 55a4 (Lenovo ThinkBook 14/15 G2 ITL, 14/15-IIL) is the third 55x4 part:
+   * goodix-fp-dump drives it with the same driver_55x4.py (same IAP
+   * MILAN_RTSEC_IAP_10027, GF3268 firmware, config and PSK flags). Its die is
+   * not assumed: act_check_chip_id() refuses any chip outside the 0x00220cxx
+   * family, so an unexpected die fails activation instead of being driven.
+   * Keep this table in step with PIDS in scripts/integrate.py. */
   {.vid = 0x27c6, .pid = 0x55b4},
   {.vid = 0x27c6, .pid = 0x5584},
+  {.vid = 0x27c6, .pid = 0x55a4},
   {.vid = 0, .pid = 0, .driver_data = 0},
 };
 
@@ -894,6 +904,11 @@ dev_open (FpDevice *dev)
   if (!self->lift_check)
     fp_warn ("GOODIX55B4_LIFT_CHECK=0: frames read after the lift go to "
              "the engine");
+  self->quality_retry = goodix55b4_quality_retry_enabled ();
+  self->quality_retries_left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+  if (!self->quality_retry)
+    fp_warn ("GOODIX55B4_QUALITY_RETRY=0: no-matches on poor images are "
+             "reported as no-matches");
   baseline_open (self);
   activate_start (dev);
 }
@@ -1612,6 +1627,15 @@ match_engine_done (FpDevice *dev, GoodixMilanRuntimeOutput *out, GError *error)
 
   if (out->status == GOODIX_MILAN_RUNTIME_MATCH)
     study_store (self, out, keys, templates);
+
+  if (goodix55b4_quality_retry (self->quality_retry, out->status, out->quality,
+                                &self->quality_retries_left))
+    {
+      fp_info ("no match on a poor image (quality %d < %d), asking for "
+               "another touch (%u left this open)", out->quality,
+               GOODIX55B4_QUALITY_RETRY_BELOW, self->quality_retries_left);
+      out->status = GOODIX_MILAN_RUNTIME_RETRY;
+    }
 
   if (out->status == GOODIX_MILAN_RUNTIME_RETRY)
     {

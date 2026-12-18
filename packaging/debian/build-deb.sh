@@ -45,7 +45,7 @@ eval "$(dpkg-buildflags --export=sh)"
 # drivers=all adds the virtual drivers (used by the tests here and by
 # fprintd's), as in every distribution's build. Explicit udev paths: no
 # udev.pc needed. The hwdb is forced on because systemd's copy does not mark
-# 55b4/5584 as supported.
+# 55b4/5584/55a4 as supported.
 meson setup "$WORK/build" "$SRC" \
     --prefix=/usr --libdir="lib/$MULTIARCH" --sysconfdir=/etc \
     --localstatedir=/var --buildtype=plain --wrap-mode=nodownload \
@@ -111,7 +111,7 @@ Replaces: $REPLACED
 Section: libs
 Priority: optional
 Homepage: https://github.com/TheWeirdDev/libfprint-goodix55b4-milan
-Description: libfprint with the Goodix 27c6:55b4/5584 driver (Milan matcher)
+Description: libfprint with the Goodix 27c6:55b4/5584/55a4 driver (Milan matcher)
  Drop-in replacement for libfprint-2-2: upstream libfprint $LF_VERSION with
  all of its drivers plus goodix55b4, which uses the native Milan matcher.
  Also contains the development files and the GObject typelib, and the
@@ -130,6 +130,7 @@ set -e
 if [ "$1" = configure ] && command -v udevadm > /dev/null 2>&1; then
 	udevadm trigger --action=add --attr-match=idVendor=27c6 --attr-match=idProduct=55b4 || true
 	udevadm trigger --action=add --attr-match=idVendor=27c6 --attr-match=idProduct=5584 || true
+	udevadm trigger --action=add --attr-match=idVendor=27c6 --attr-match=idProduct=55a4 || true
 fi
 exit 0
 EOF
