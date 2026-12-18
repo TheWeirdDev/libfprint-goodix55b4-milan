@@ -382,8 +382,8 @@ Set like `GOODIX55B4_STUDY_POLICY` above (for fprintd, with
   "no shared cipher", try `PSK`.
 - `GOODIX55B4_TLS_SETTLE_MS=<0..5000>`: how long the driver reads from the
   sensor after its TLS Finished before confirming the session with 0xd4
-  (default 300). Firmware 10063 (27c6:55a4) drops the session when 0xd4
-  comes at once (#17). `0` sends 0xd4 at once, as before this setting
+  (default 50). Firmware 10063 (27c6:55a4) drops the session when 0xd4
+  comes within about 3 ms (#17). `0` sends 0xd4 at once, as before this setting
   existed. `GOODIX55B4_TLS_DEBUG=wait-alert=<ms>` takes precedence.
 - `GOODIX55B4_TLS_DEBUG=<switch>,<switch>,...`: TLS handshake diagnostics
   for firmware whose handshake does not behave like the 55b4's (#17). Off by

@@ -78,9 +78,11 @@ gchar *goodix_tls_describe_records (const guint8 *data,
  * default; 0 sends 0xd4 at once, as before. */
 
 #define GOODIX_TLS_SETTLE_ENV "GOODIX55B4_TLS_SETTLE_MS"
-/* Provisional: the wait known to work on 10063 (3 of 3 opens); to be
- * lowered to about twice the measured minimum. */
-#define GOODIX_TLS_SETTLE_DEFAULT_MS (300)
+/* Measured on one 55a4 (10063, #17), 64 opens cold and warm: a gap of
+ * <= 3 ms between our Finished and 0xd4 fails, >= 4 ms always passed. 50 ms
+ * leaves a wide margin for slower hosts and busy buses; the read returns
+ * at once if the device sends anything. */
+#define GOODIX_TLS_SETTLE_DEFAULT_MS (50)
 
 /* Parses a settle time in ms, 0..GOODIX_TLS_DEBUG_WAIT_ALERT_MAX_MS. NULL or
  * empty gives the default. Returns FALSE with error set (and *ms the

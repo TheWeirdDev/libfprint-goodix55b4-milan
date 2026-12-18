@@ -5,10 +5,10 @@ as a GitHub release with its section below as the release notes.
 
 ## Unreleased
 
-- After the TLS handshake the driver now waits for the sensor (300 ms,
+- After the TLS handshake the driver now waits for the sensor (50 ms,
   reading in case it sends an alert) before confirming the session with
   0xd4. Firmware 10063 on the 27c6:55a4 drops the session when 0xd4 follows
-  our Finished at once, and every image request then fails (#17).
+  our Finished within about 3 ms, and every image request then fails (#17).
   `GOODIX55B4_TLS_SETTLE_MS` changes the wait; `0` restores the old
   behaviour. Opening the device takes that much longer.
 - `GOODIX55B4_TLS_DEBUG` turns on TLS handshake diagnostics for firmware
