@@ -3,6 +3,24 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
+## Unreleased
+
+- After the TLS handshake the driver now waits for the sensor (50 ms,
+  reading in case it sends an alert) before confirming the session with
+  0xd4. Firmware 10063 on the 27c6:55a4 drops the session when 0xd4 follows
+  our Finished within about 3 ms, and every image request then fails (#17).
+  `GOODIX55B4_TLS_SETTLE_MS` changes the wait; `0` restores the old
+  behaviour. Opening the device takes that much longer.
+- `GOODIX55B4_TLS_DEBUG` turns on TLS handshake diagnostics for firmware
+  that completes the handshake and then asks for a new one (27c6:55a4 on
+  firmware 10063, #17): `dump` logs every handshake record decoded and as
+  hex, `split` sends one record per USB pack, `no-etm`/`no-ems`/`no-ticket`
+  refuse those TLS extensions, and `wait-alert[=ms]` reads what the device
+  sends after our Finished before 0xd4. Off by default; nothing changes
+  without the variable.
+- An unexpected reply (for example an unsolicited 0xd0) is now logged with
+  the command that was waited for and the reply's payload.
+
 ## v1.94.100.m10 - 2026-12-11
 
 - A touch where the finger left the sensor before the image was read (a

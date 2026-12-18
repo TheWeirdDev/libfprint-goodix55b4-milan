@@ -28,6 +28,7 @@
 #include "fp-device.h"
 #include "fpi-log.h"
 #include "goodixtls.h"
+#include "goodixtls-debug.h"
 
 /* Was an SSL_accept() thread on a socketpair: the main loop blocked in
  * read() on it during the handshake (forever if the handshake failed), and
@@ -95,6 +96,35 @@ GoodixTlsServer *
 goodix_tls_server_new_with_psk (const guint8 psk[GOODIX_TLS_PSK_LENGTH],
                                 GError     **error)
 {
+  return goodix_tls_server_new_full (psk, 0, error);
+}
+
+/* SSL_CTX options for the GOODIX55B4_TLS_DEBUG switches. */
+static uint64_t
+debug_ssl_options (guint debug_flags)
+{
+  uint64_t options = 0;
+
+  if (debug_flags & GOODIX_TLS_DEBUG_NO_ETM)
+    options |= SSL_OP_NO_ENCRYPT_THEN_MAC;
+  if (debug_flags & GOODIX_TLS_DEBUG_NO_TICKET)
+    options |= SSL_OP_NO_TICKET;
+  if (debug_flags & GOODIX_TLS_DEBUG_NO_EMS)
+    {
+#ifdef SSL_OP_NO_EXTENDED_MASTER_SECRET
+      options |= SSL_OP_NO_EXTENDED_MASTER_SECRET;
+#else
+      fp_warn ("no-ems needs OpenSSL 3.0 or later; ignored");
+#endif
+    }
+  return options;
+}
+
+GoodixTlsServer *
+goodix_tls_server_new_full (const guint8 psk[GOODIX_TLS_PSK_LENGTH],
+                            guint        debug_flags,
+                            GError     **error)
+{
   g_autoptr(GoodixTlsServer) self = NULL;
   const char *ciphers;
 
@@ -121,7 +151,8 @@ goodix_tls_server_new_with_psk (const guint8 psk[GOODIX_TLS_PSK_LENGTH],
              GOODIX_TLS_CIPHERS);
   else
     ciphers = GOODIX_TLS_CIPHERS;
-  SSL_CTX_set_options (self->ctx, SSL_OP_NO_RENEGOTIATION);
+  SSL_CTX_set_options (self->ctx, SSL_OP_NO_RENEGOTIATION |
+                       debug_ssl_options (debug_flags));
   if (!SSL_CTX_set_min_proto_version (self->ctx, TLS1_2_VERSION) ||
       !SSL_CTX_set_max_proto_version (self->ctx, TLS1_2_VERSION) ||
       !SSL_CTX_set_cipher_list (self->ctx, ciphers))
