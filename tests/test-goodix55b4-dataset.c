@@ -20,6 +20,7 @@
 
 #include "goodix55b4.h"
 #include "goodix55b4-enroll.h"
+#include "goodix55b4-outcome.h"
 #include "goodix55b4-state.h"
 #include "goodix55b4-study.h"
 #include "milan/print.h"
@@ -558,6 +559,71 @@ test_study_policy_bounded (void)
     run_study_policy (d, GOODIX55B4_STUDY_BOUNDED);
 }
 
+/* PAM conversations of impostor touches, with no-matches on poor images
+ * reported as retries (goodix55b4-outcome.h): each conversation is one open
+ * with pam_fprintd's 3 tries, so it may take at most
+ * 3 + GOODIX55B4_QUALITY_RETRIES_PER_OPEN touches, and none may match. */
+#define PAM_MAX_TRIES (3)
+
+static void
+test_quality_retry (void)
+{
+  Dataset *d = get_dataset ();
+  guint conversations = 0, retries = 0, touches = 0, longest = 0;
+
+  if (!d)
+    return;
+  for (guint i = 0; i < d->fingers->len; i++)
+    {
+      Finger *owner = d->fingers->pdata[i];
+      g_autoptr(GPtrArray) gallery = gallery_of (&owner->template, 1);
+
+      for (guint j = 0; j < d->fingers->len; j++)
+        {
+          Finger *probe = d->fingers->pdata[j];
+          guint tries = 0, left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN, used = 0;
+
+          if (j == i)
+            continue;
+          sim_open (d, probe);
+          for (guint t = 0; t < probe->frames->len; t++)
+            {
+              GoodixMilanRuntimeOutput *out =
+                sim_run (d, GOODIX_MILAN_PURPOSE_IDENTIFY,
+                         probe->frames->pdata[t], gallery);
+              GoodixMilanRuntimeStatus status = out->status;
+
+              if (status == GOODIX_MILAN_RUNTIME_MATCH)
+                g_error ("false accept: %s-%02u matched %s (score %d)",
+                         probe->name, t, owner->name, out->score);
+              touches++;
+              used++;
+              if (goodix55b4_quality_retry (TRUE, status, out->quality, &left))
+                retries++;
+              else if (status == GOODIX_MILAN_RUNTIME_NO_MATCH)
+                tries++;
+              goodix_milan_runtime_output_free (out);
+
+              if (tries == PAM_MAX_TRIES)
+                {
+                  /* Conversation over: the next touch is a new open. */
+                  g_assert_cmpuint (used, <=, PAM_MAX_TRIES +
+                                    GOODIX55B4_QUALITY_RETRIES_PER_OPEN);
+                  longest = MAX (longest, used);
+                  conversations++;
+                  tries = 0;
+                  used = 0;
+                  left = GOODIX55B4_QUALITY_RETRIES_PER_OPEN;
+                }
+            }
+        }
+    }
+  g_test_message ("impostor PAM conversations: %u (%u touches), %u poor-image "
+                  "retries, longest %u touches, false accepts: 0",
+                  conversations, touches, retries, longest);
+  g_assert_cmpuint (conversations, >, 0);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -567,6 +633,7 @@ main (int argc, char **argv)
   g_test_add_func ("/dataset/enroll", test_enroll);
   g_test_add_func ("/dataset/verify-genuine", test_verify_genuine);
   g_test_add_func ("/dataset/impostors", test_impostors);
+  g_test_add_func ("/dataset/quality-retry", test_quality_retry);
   g_test_add_func ("/dataset/identify", test_identify);
   g_test_add_func ("/dataset/study", test_study);
   g_test_add_func ("/dataset/study-policy/native", test_study_policy_native);
