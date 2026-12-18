@@ -38,8 +38,8 @@ goodix55b4_firmware_supported (const gchar *firmware)
 /* Chip-ID register 0, decoded b0*0x100 + b1 + b2*0x1000000 + b3*0x10000.
  * Both 55b4 and 5584 read 0x00220ca1: the same Milan die as the Dell 53x5
  * readers, which the vendored engine supports as profile 9 / sensor subtype
- * 12. The 55a4's chip ID is not yet confirmed on hardware; this mask is what
- * keeps a different die from being driven. */
+ * 12. One 55a4 (ThinkBook 14 G2 ITL) reads 0x00220ca1 as well; this mask is
+ * what keeps a different die from being driven. */
 #define GOODIX55B4_CHIP_FAMILY_MASK (0xffffff00u)
 #define GOODIX55B4_CHIP_FAMILY (0x00220c00u)
 #define GOODIX55B4_SENSOR_SUBTYPE (12)

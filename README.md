@@ -148,11 +148,13 @@ sensor's existing PSK, so Windows will no longer pair with it.**
 **27c6:55a4** (Lenovo ThinkBook 14/15 G2 ITL, 14/15-IIL) is the same 55x4
 part as far as goodix-fp-dump knows (same IAP, firmware, config and PSK
 flags), and one ThinkBook 14 G2 ITL reads the 55b4's chip ID
-(`0x00220ca1`). On that unit (firmware `..._10063`, Windows PSK)
-activation and the TLS handshake pass but image capture does not work yet:
-the firmware answers the image request with 0xd0. The driver checks the
-chip ID and refuses a die other than the 55b4's, so a mismatch fails with
-"Unsupported sensor chip" rather than misbehaving.
+(`0x00220ca1`). On that unit (firmware `..._10063`, Windows PSK) capture,
+enroll and verify work. That firmware needs a short wait after the TLS
+handshake before the session is confirmed; the driver waits 50 ms by
+default (`GOODIX55B4_TLS_SETTLE_MS`, #17), and with no wait the image
+request fails with 0xd0. The driver checks the chip ID and refuses a die
+other than the 55b4's, so a mismatch fails with "Unsupported sensor chip"
+rather than misbehaving.
 Before writing anything, read the sensor with `tools/probe_55x4.py`
 (read-only) and report its output.
 
