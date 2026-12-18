@@ -5,6 +5,31 @@ as a GitHub release with its section below as the release notes.
 
 ## Unreleased
 
+- Support for the Goodix 27c6:55a4 (Lenovo ThinkBook 14/15 G2 ITL and
+  14/15-IIL), the third 55x4 part: goodix-fp-dump drives it with the same
+  code as the 55b4 (same IAP, firmware, config and PSK flags). Tested on one
+  ThinkBook 14 G2 ITL (firmware `GF3208/GF3268_RTSEC_APP_10063`, chip
+  `0x00220ca1`, Windows PSK): capture, and enroll and verify through
+  fprintd, work with the settle wait after our TLS Finished (#17). Without
+  that wait this firmware answers the first image request with 0xd0. The
+  driver's chip-ID check still refuses any die outside the 55b4's family.
+  `integrate.py` now takes the device IDs from one list (`PIDS`), and the
+  packaging checks and the capture and PSK-recovery tools include 55a4.
+- After the TLS handshake the driver now waits for the sensor (50 ms,
+  reading in case it sends an alert) before confirming the session with
+  0xd4. Firmware 10063 on the 27c6:55a4 drops the session when 0xd4 follows
+  our Finished within about 3 ms, and every image request then fails (#17).
+  `GOODIX55B4_TLS_SETTLE_MS` changes the wait; `0` restores the old
+  behaviour. Opening the device takes that much longer.
+- `GOODIX55B4_TLS_DEBUG` turns on TLS handshake diagnostics for firmware
+  that completes the handshake and then asks for a new one (27c6:55a4 on
+  firmware 10063, #17): `dump` logs every handshake record decoded and as
+  hex, `split` sends one record per USB pack, `no-etm`/`no-ems`/`no-ticket`
+  refuse those TLS extensions, and `wait-alert[=ms]` reads what the device
+  sends after our Finished before 0xd4. Off by default; nothing changes
+  without the variable.
+- An unexpected reply (for example an unsolicited 0xd0) is now logged with
+  the command that was waited for and the reply's payload.
 - A rejected touch with a poor image (engine quality below 60) now gets a
   "try again" retry instead of a no-match, for up to two such touches per
   PAM conversation. In use, about 6 in 10 touches below that quality were
@@ -12,6 +37,18 @@ as a GitHub release with its section below as the release notes.
   touches that used up one of PAM's tries. Matches are never changed, and
   the limit of two keeps the number of attempts bounded.
   `GOODIX55B4_QUALITY_RETRY=0` turns this off.
+- `tools/recover_windows_psk.py` works on the read-only mount its own
+  instructions use. impacket opens registry hives for writing, so it failed
+  with "Read-only file system"; it now parses private copies of the SYSTEM
+  and SECURITY hives in a temporary directory that is removed afterwards.
+- `tools/probe_55x4.py` reads a sensor's firmware version, IAP version,
+  chip ID and PSK state without writing anything, to check a new unit
+  before provisioning it.
+- `tests/test_integrate.py` checks what `integrate.py` does to libfprint's
+  hwdb and unsupported-device list, and `tests/test_usb_ids.py` checks under
+  umockdev, with the sysfs record of a real 55a4, that libfprint binds 55a4,
+  55b4 and 5584 to this driver and leaves 27c6:55a2 alone. Both run with
+  `scripts/run-tests.sh`.
 
 ## v1.94.100.m10 - 2026-12-11
 

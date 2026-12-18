@@ -1,5 +1,6 @@
 /*
- * Goodix 27c6:55b4 and 27c6:5584 driver for libfprint — native Milan matching
+ * Goodix 27c6:55b4, 27c6:5584 and 27c6:55a4 driver for libfprint — native
+ * Milan matching
  *
  * Protocol layer: goodix.c / goodix_cmd.c / goodix_proto.c / goodixtls.c from the
  * goodixtls55x4 driver. Matching: the native Milan engine (milan/, vendored
@@ -101,9 +102,16 @@ G_DEFINE_TYPE (FpiDeviceGoodix55b4, fpi_device_goodix55b4,
 
 static const FpIdEntry id_table[] = {
   /* 55b4 and 5584 are the same Milan die (chip ID 0x00220ca1), the same
-   * firmware and the same zero-PSK protocol; only the USB PID differs. */
+   * firmware and the same zero-PSK protocol; only the USB PID differs.
+   * 55a4 (Lenovo ThinkBook 14/15 G2 ITL, 14/15-IIL) is the third 55x4 part:
+   * goodix-fp-dump drives it with the same driver_55x4.py (same IAP
+   * MILAN_RTSEC_IAP_10027, GF3268 firmware, config and PSK flags). Its die is
+   * not assumed: act_check_chip_id() refuses any chip outside the 0x00220cxx
+   * family, so an unexpected die fails activation instead of being driven.
+   * Keep this table in step with PIDS in scripts/integrate.py. */
   {.vid = 0x27c6, .pid = 0x55b4},
   {.vid = 0x27c6, .pid = 0x5584},
+  {.vid = 0x27c6, .pid = 0x55a4},
   {.vid = 0, .pid = 0, .driver_data = 0},
 };
 
