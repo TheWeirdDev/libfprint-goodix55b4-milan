@@ -81,6 +81,23 @@ exe = executable('test-goodix-cmd',
 )
 test('goodix-cmd', exe, env: test_env, protocol: 'tap', timeout: 30)
 
+# The scan state machine under cancellation: goodix55b4.c from the driver
+# library on a real FpDevice, with the protocol layer stubbed in the test
+# (which keeps goodix.c and goodix_cmd.c out of the link). Needs libfprint's
+# driver-side API, which the shared library does not export.
+exe = executable('test-goodix55b4-cancel', 'tests/test-goodix55b4-cancel.c',
+  c_args: goodix55b4_cflags + lf_inc + ['-Werror'],
+  link_with: driver,
+  dependencies: [
+    cc.find_library('fprint-private', dirs: lf_build / 'libfprint', static: true),
+    cc.find_library('nbis', dirs: lf_build / 'libfprint', static: true),
+    dependency('gmodule-2.0'),
+    cc.find_library('m'),
+  ] + deps,
+  build_rpath: lf_build / 'libfprint',
+)
+test('goodix55b4-cancel', exe, env: test_env, protocol: 'tap', timeout: 30)
+
 # Python tools and scripts (no libfprint symbols needed). test_integrate.py
 # edits the pinned libfprint release's files, read from the git checkout.
 python = find_program('python3')

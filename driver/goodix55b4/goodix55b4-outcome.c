@@ -32,6 +32,12 @@ goodix55b4_lift_check_enabled (void)
 }
 
 gboolean
+goodix55b4_cancel_guard_enabled (void)
+{
+  return flag_enabled ("GOODIX55B4_CANCEL_GUARD");
+}
+
+gboolean
 goodix55b4_quality_retry_enabled (void)
 {
   return flag_enabled ("GOODIX55B4_QUALITY_RETRY");
