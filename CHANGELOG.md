@@ -16,8 +16,8 @@ as a GitHub release with its section below as the release notes.
 - Fixed a 16-byte leak each time an image request was dropped before its
   reply (e.g. when opening the device timed out).
 - Log messages of the USB layer now carry the `libfprint-goodixtls` domain
-  like the rest of the TLS code; they had none, so filtering by it missed
-  them.
+  like the rest of the TLS code; they were logged under the general
+  `libfprint` domain, so filtering by `libfprint-goodixtls` missed them.
 
 ## v1.94.100.m11 - 2026-12-18
 
