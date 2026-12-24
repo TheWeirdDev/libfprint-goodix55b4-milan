@@ -13,6 +13,11 @@ as a GitHub release with its section below as the release notes.
   `GOODIX55B4_CANCEL_GUARD=0` turns this off.
 - The finger reading after an image (0x36) now times out after 1 s like the
   other commands; without a reply the scan used to wait until cancelled.
+- Fixed a 16-byte leak each time an image request was dropped before its
+  reply (e.g. when opening the device timed out).
+- Log messages of the USB layer now carry the `libfprint-goodixtls` domain
+  like the rest of the TLS code; they were logged under the general
+  `libfprint` domain, so filtering by `libfprint-goodixtls` missed them.
 
 ## v1.94.100.m11 - 2026-12-18
 

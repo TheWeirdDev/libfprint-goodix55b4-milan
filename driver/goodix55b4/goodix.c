@@ -17,10 +17,12 @@
 // License along with this library; if not, write to the Free Software
 // Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
+/* Before fpi-log.h, which makes the log domain from it. */
+#define FP_COMPONENT "goodixtls"
+
 #include "fpi-log.h"
 #include "fpi-ssm.h"
 #include "fpi-usb-transfer.h"
-#define FP_COMPONENT "goodixtls"
 
 #include <gio/gio.h>
 #include <glib.h>
@@ -1338,12 +1340,18 @@ goodix_tls_read_image (FpDevice *dev, GoodixImageCallback callback,
                        gpointer user_data)
 {
   g_assert (callback);
+  GoodixDefault payload = {.unused_flags = 0x01};
   GoodixCallbackInfo *cb_info = g_new (GoodixCallbackInfo, 1);
 
   cb_info->callback = G_CALLBACK (callback);
   cb_info->user_data = user_data;
 
-  goodix_send_mcu_get_image (dev, goodix_tls_ready_image_handler, cb_info);
+  /* Not goodix_send_mcu_get_image(): it wraps cb_info in a second
+   * GoodixCallbackInfo, and only that one was freed when the command was
+   * dropped (goodix_reset_state). */
+  goodix_send_protocol (dev, GOODIX_CMD_MCU_GET_IMAGE, (guint8 *) &payload,
+                        sizeof (payload), NULL, TRUE, GOODIX_TIMEOUT, TRUE,
+                        goodix_tls_ready_image_handler, cb_info);
 }
 
 // ---- TLS SECTION END ----
