@@ -137,7 +137,9 @@ driver hold a sealed random PSK. Writing the zero PSK needs firmware that
 allows PSK rewrite (`GF3268_RTSEC_APP_10041`). Some units name their firmware
 `GF3208_RTSEC_APP_*` instead (same chip, e.g. `GF3208_RTSEC_APP_10042`); the
 driver accepts both names. One user reported that the zero-PSK write was also
-accepted on 10042; this is a single report, not a tested guarantee. **This overwrites the
+accepted on 10042; this is a single report, not a tested guarantee. On
+`GF3268_RTSEC_APP_10037` the write timed out and left the sensor unchanged
+(one report, #20); [flashing 10041](#flashing-firmware-10041) worked there. **This overwrites the
 sensor's existing PSK, so Windows will no longer pair with it.**
 
     sudo systemctl stop fprintd
@@ -261,6 +263,10 @@ Install it if missing and enable it with:
 
     sudo apt install libpam-fprintd
     sudo pam-auth-update --enable fprintd
+
+On GNOME with GDM this is only needed for `sudo` and other services that use
+`common-auth` (see the GNOME / GDM note above). If it causes duplicate or
+stalled prompts, undo it with `sudo pam-auth-update --disable fprintd`.
 
 ### Arch Linux
 
