@@ -150,6 +150,16 @@ test_quality_retry_flag (void)
   g_unsetenv ("GOODIX55B4_QUALITY_RETRY");
 }
 
+static void
+test_cancel_guard_flag (void)
+{
+  g_unsetenv ("GOODIX55B4_CANCEL_GUARD");
+  g_assert_true (goodix55b4_cancel_guard_enabled ());
+  g_setenv ("GOODIX55B4_CANCEL_GUARD", "0", TRUE);
+  g_assert_false (goodix55b4_cancel_guard_enabled ());
+  g_unsetenv ("GOODIX55B4_CANCEL_GUARD");
+}
+
 static GoodixMilanRuntimeGalleryResult *
 result_new (guint index, gboolean valid, gboolean evaluated, gint32 score)
 {
@@ -262,6 +272,7 @@ main (int argc, char **argv)
   g_test_add_func ("/outcome/quality-retry/disabled",
                    test_quality_retry_disabled);
   g_test_add_func ("/outcome/quality-retry/flag", test_quality_retry_flag);
+  g_test_add_func ("/outcome/cancel-guard-flag", test_cancel_guard_flag);
   g_test_add_func ("/outcome/best-score-no-match", test_best_score_no_match);
   g_test_add_func ("/outcome/best-score-skips-invalid",
                    test_best_score_skips_invalid);

@@ -394,7 +394,11 @@ Set like `GOODIX55B4_STUDY_POLICY` above (for fprintd, with
 - `GOODIX55B4_QUALITY_RETRY=0`: report a no-match on a poor image (engine
   quality below 60) as a no-match. By default the first two of these per
   fprintd claim are retries, which do not use up one of PAM's tries.
-
+- `GOODIX55B4_CANCEL_GUARD=0`: let a cancel interrupt an image or finger
+  reading that is in flight. By default the driver first waits for the reply
+  (normally under 50 ms, at most 1 s), so that it is not taken for the reply
+  to the next command. Cancelling while waiting for a finger is immediate
+  either way.
 - `GOODIX55B4_LAX_CHECKSUM=1`: accept USB packs with a bad header checksum and
   images whose CRC does not match. By default such data is dropped (packs) or
   read again (images, up to 3 times), as all known firmware sets both.

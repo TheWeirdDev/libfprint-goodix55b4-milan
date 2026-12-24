@@ -28,6 +28,10 @@
  * before. On by default. */
 gboolean goodix55b4_lift_check_enabled (void);
 
+/* Feature flag: GOODIX55B4_CANCEL_GUARD=0 lets a cancel drop an image or
+ * "pressed" reading in flight, as before. On by default. */
+gboolean goodix55b4_cancel_guard_enabled (void);
+
 /* A FP_DEVICE_RETRY_TOO_SHORT error when the check is enabled and `touch`
  * (the pressed reading's channel mask) is empty, NULL otherwise. */
 GError *goodix55b4_pressed_retry (gboolean enabled,
