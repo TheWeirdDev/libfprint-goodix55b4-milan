@@ -17,10 +17,12 @@
 // License along with this library; if not, write to the Free Software
 // Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
 
+/* Before fpi-log.h, which makes the log domain from it. */
+#define FP_COMPONENT "goodixtls"
+
 #include "fpi-log.h"
 #include "fpi-ssm.h"
 #include "fpi-usb-transfer.h"
-#define FP_COMPONENT "goodixtls"
 
 #include <gio/gio.h>
 #include <glib.h>

@@ -19,8 +19,6 @@
 #include "drivers_api.h"
 #include "goodix55b4-sim.h"
 
-/* goodix.c sets FP_COMPONENT after including fpi-log.h: no domain. */
-#define USB_LOG NULL
 #define TLS_LOG "libfprint-goodixtls"
 #define DRIVER_LOG "libfprint-goodix55b4"
 
@@ -504,7 +502,7 @@ test_cancel_finger_wait (Fixture *f, gconstpointer unused)
   capture_fails (f, G_IO_ERROR, G_IO_ERROR_CANCELLED);
 
   /* The sensor still waits, and reports a touch nobody asked for. */
-  expect_warning (USB_LOG, "*excpect a reply for command: 0x32*");
+  expect_warning (TLS_LOG, "*excpect a reply for command: 0x32*");
   sim_set_finger (f->sim, TRUE);
   spin ();
   g_test_assert_expected_messages ();
@@ -624,7 +622,7 @@ test_reboot_during_close (Fixture *f, gconstpointer unused)
   capture_works (f);
   lift (f);
   sim_unplug_on (f->sim, 0x92);
-  expect_warning (USB_LOG, "*No such device; stopping the read loop*");
+  expect_warning (TLS_LOG, "*No such device; stopping the read loop*");
   expect_warning (DRIVER_LOG, "*sleep command failed*No such device*");
   g_assert_false (fp_device_close_sync (f->dev, NULL, &error));
   g_assert_error (error, G_USB_DEVICE_ERROR, G_USB_DEVICE_ERROR_NO_DEVICE);
@@ -637,7 +635,7 @@ test_reboot_during_close (Fixture *f, gconstpointer unused)
   device_new (f);
   /* 0x96, a8, e4, a2, 82, a6, 70 and the upload itself, as in the log */
   for (guint i = 0; i < 8; i++)
-    expect_warning (USB_LOG, "*MCU has no config*");
+    expect_warning (TLS_LOG, "*MCU has no config*");
   open_ok (f);
   g_test_assert_expected_messages ();
   capture_works (f);
@@ -666,10 +664,10 @@ test_settle_wait_off (Fixture *f, gconstpointer unused)
   g_setenv ("GOODIX55B4_TLS_SETTLE_MS", "0", TRUE);
   sim_set_min_settle_ms (f->sim, 1000);
   expect_warning (TLS_LOG, "*GOODIX55B4_TLS_SETTLE_MS*");
-  expect_warning (USB_LOG, unexpected);
+  expect_warning (TLS_LOG, unexpected);
   expect_warning (DRIVER_LOG, "*resetting the USB device and retrying*");
   expect_warning (TLS_LOG, "*GOODIX55B4_TLS_SETTLE_MS*");
-  expect_warning (USB_LOG, unexpected);
+  expect_warning (TLS_LOG, unexpected);
   expect_warning (DRIVER_LOG, "*activation failed*");
   open_fails (f, G_IO_ERROR, G_IO_ERROR_TIMED_OUT);
   g_test_assert_expected_messages ();
@@ -722,7 +720,7 @@ test_refuse_psk (Fixture *f, gconstpointer unused)
   f->sim = sim_new (other);
   sim_set_psk_hash (f->sim, test_psk_hash);
   device_new (f);
-  expect_warning (USB_LOG, "*TLS handshake failed*");
+  expect_warning (TLS_LOG, "*TLS handshake failed*");
   expect_warning (DRIVER_LOG, "*activation failed*");
   open_fails (f, FP_DEVICE_ERROR, FP_DEVICE_ERROR_PROTO);
   g_test_assert_expected_messages ();

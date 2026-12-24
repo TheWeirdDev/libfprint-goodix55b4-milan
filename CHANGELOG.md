@@ -15,6 +15,9 @@ as a GitHub release with its section below as the release notes.
   other commands; without a reply the scan used to wait until cancelled.
 - Fixed a 16-byte leak each time an image request was dropped before its
   reply (e.g. when opening the device timed out).
+- Log messages of the USB layer now carry the `libfprint-goodixtls` domain
+  like the rest of the TLS code; they had none, so filtering by it missed
+  them.
 
 ## v1.94.100.m11 - 2026-12-18
 
