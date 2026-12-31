@@ -495,12 +495,22 @@ main (int argc, char **argv)
   g_autoptr(GTypeClass) klass = NULL;
   g_autofree gchar *dir = NULL;
   g_autofree gchar *baseline = NULL;
+  g_autofree gchar *key_file = NULL;
+  g_autoptr(GString) key = g_string_new (NULL);
   int ret;
 
   g_test_init (&argc, &argv, NULL);
   dir = g_dir_make_tmp ("goodix55b4-cancel-XXXXXX", NULL);
   g_assert_nonnull (dir);
   g_setenv ("GOODIX55B4_STATE_DIR", dir, TRUE);
+  /* A key file of our own, so that /etc/goodix55b4/psk.hex on this machine
+   * does not matter. Its value does not either: there is no TLS here. */
+  for (guint i = 0; i < 2 * GOODIX55B4_PSK_LEN; i++)
+    g_string_append_printf (key, "%02x%s", i,
+                            i % GOODIX55B4_PSK_LEN == GOODIX55B4_PSK_LEN - 1 ? "\n" : "");
+  key_file = g_build_filename (dir, "psk.hex", NULL);
+  g_assert_true (g_file_set_contents (key_file, key->str, -1, NULL));
+  g_setenv ("GOODIX55B4_PSK_FILE", key_file, TRUE);
   /* No USB device behind it: libfprint must not try to open one. */
   klass = g_type_class_ref (fpi_device_goodix55b4_get_type ());
   FP_DEVICE_CLASS (klass)->type = FP_DEVICE_TYPE_VIRTUAL;
@@ -516,6 +526,7 @@ main (int argc, char **argv)
 
   baseline = g_build_filename (dir, "clear-baseline.bin", NULL);
   g_unlink (baseline);
+  g_unlink (key_file);
   g_rmdir (dir);
   return ret;
 }
