@@ -38,13 +38,13 @@ jobs:
         working-directory: packaging/arch
         run: |
           source ./PKGBUILD
-          pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}" util-linux
+          pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}" util-linux python-pyusb python-cryptography
 
       - name: Unit tests (ASan, UBSan)
         run: scripts/run-tests.sh
 
-      # Capture-tool logic only; the USB-level tests skip without pyusb.
-      - name: Capture tool tests
+      # No hardware: these need pyusb and cryptography, or they skip.
+      - name: Sensor tool tests
         run: python3 -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Threaded code (TSan)

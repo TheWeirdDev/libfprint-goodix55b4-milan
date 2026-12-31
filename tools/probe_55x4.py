@@ -3,6 +3,8 @@
 
 Reports what the driver checks at activation, without writing anything to the
 sensor: firmware name, IAP (bootloader) version, PSK state, chip ID and OTP.
+Also checks whether the sensor hands its stored PSK back out (the key itself
+is never printed).
 Run it on a new unit (for example a first 55a4) before provisioning, and
 include its output in a bug report.
 
@@ -23,8 +25,12 @@ Requires python-pyusb (Debian/Ubuntu: python3-usb).
 """
 import argparse
 import json
+import os
 import struct
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gx_whitebox import is_whitebox  # noqa: E402
 
 VID = 0x27C6
 PIDS = (0x55B4, 0x5584, 0x55A4)
@@ -51,6 +57,7 @@ FLAGS_MESSAGE_PROTOCOL = 0xA0
 # PSK TLVs (as in tools/recover_windows_psk.py)
 TLV_PSK_HASH = 0xBB020007   # PMK hash of the PSK; the driver compares it
 TLV_PSK_BLOB = 0xBB010002   # PSK sealed by the Windows driver (DPAPI)
+TLV_PSK_WHITEBOX = 0xBB010003   # the PSK as written; see gx_whitebox
 ZERO_PSK_HASH = bytes.fromhex(
     "81b8ff490612022a121a9449ee3aad2792f32b9f3141182cd01019945ee50361")
 
@@ -251,6 +258,14 @@ def run(probe, reset=True, iap=True):
         r["chip_id"] = None if cid is None else "0x%08x" % cid
     otp = step("otp", probe.otp)
     r["otp"] = None if otp is None else otp.hex()
+    # Last, because no host is known to read this TLV: if some firmware does
+    # not answer, nothing after it is affected. Report only its shape, since
+    # the container is as good as the key and reports end up in bug trackers.
+    res = step("psk_whitebox", lambda: probe.psk_read(TLV_PSK_WHITEBOX))
+    if res is not None:
+        ok, _, data = res
+        r["psk_whitebox_len"] = len(data) if ok else 0
+        r["psk_whitebox_opens"] = ok and is_whitebox(data)
     r["commands_sent"] = ["0x%02x" % c for c in probe.sent]
     r["verdict"] = verdict(r, reset)
     return r
@@ -289,6 +304,17 @@ def verdict(r, reset=True):
     else:
         out.append("NOTE PSK is not the zero key and no Windows-sealed copy "
                    "was found")
+
+    if r.get("psk_whitebox_opens"):
+        out.append("NOTE the sensor returns its stored PSK to anyone with USB "
+                   "access, so a random PSK adds little protection")
+    elif r.get("psk_whitebox_len"):
+        out.append("NOTE the sensor returns %d bytes of unknown format for the "
+                   "stored PSK" % r["psk_whitebox_len"])
+    elif r.get("psk_whitebox_len") == 0:
+        out.append("OK   the sensor does not return its stored PSK")
+    else:
+        out.append("NOTE could not check whether the stored PSK can be read back")
 
     if reset:
         cid = r.get("chip_id")

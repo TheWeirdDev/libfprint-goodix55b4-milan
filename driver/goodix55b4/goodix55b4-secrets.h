@@ -4,8 +4,9 @@
  * The sensor speaks TLS-PSK. By default it is provisioned with the all-zero
  * PSK and this returns zeros, so nothing changes. If a key file is present
  * (GOODIX55B4_PSK_FILE, else /etc/goodix55b4/psk.hex) it returns that key
- * instead, which lets a sensor keep the random PSK Windows paired it with
- * rather than being reprovisioned to zero.
+ * instead: the random PSK Windows paired the sensor with
+ * (tools/recover_windows_psk.py), or one made on this machine
+ * (tools/provision_random_psk.py).
  *
  * The file is two lines of hex: the 32-byte PSK, then its 32-byte PMK hash
  * (the value the sensor reports for TLV 0xbb020007). Both accessors return
@@ -24,7 +25,7 @@ const guint8 *goodix55b4_psk (void);
 /* The expected 32-byte PMK hash the activation check compares against. */
 const guint8 *goodix55b4_psk_hash (void);
 
-/* TRUE if a key file was loaded (the sensor keeps a non-zero Windows PSK). */
+/* TRUE if a key file was loaded (the sensor holds a non-zero PSK). */
 gboolean goodix55b4_psk_is_custom (void);
 
 /* The accessors above cache, once per process, the result of
