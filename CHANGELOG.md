@@ -5,6 +5,12 @@ as a GitHub release with its section below as the release notes.
 
 ## Unreleased
 
+- `tools/provision_random_psk.py` pairs the sensor with a random PSK made on
+  this machine, as an alternative to the public all-zero one, and writes the
+  key file the driver already reads. Tested on one 27c6:55b4 (firmware
+  10041). It checks only unless `--write` is given.
+- `tools/probe_55x4.py` also checks whether the sensor hands its stored PSK
+  back out (it never prints the key).
 - A cancel that arrives while an image or finger reading is in flight now
   takes effect after its reply (normally under 50 ms) instead of dropping it.
   The late reply could be taken for the reply to the next command, and a

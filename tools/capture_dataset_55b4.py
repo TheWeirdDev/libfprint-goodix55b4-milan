@@ -39,6 +39,7 @@ VID, PIDS = 0x27C6, (0x55B4, 0x5584, 0x55A4)
 ROWS, COLS = 88, 108
 PIXELS = ROWS * COLS
 IMAGE_BYTES = PIXELS // 4 * 6 + 4  # packed 12-bit + 4-byte checksum = 14260
+ZERO_PSK = bytes(32)
 ZERO_PSK_HASH = bytes.fromhex(
     "81b8ff490612022a121a9449ee3aad2792f32b9f3141182cd01019945ee50361")
 # PSK white-box blob for the all-zero PSK (from goodix_55b4_nofw_0psk.py)
@@ -154,6 +155,15 @@ class Device:
             self.send(0xE0, bytes.fromhex("020001bb" "0e000000" "4141414142424242434343434444"), 2)
             self.send(0xE0, bytes.fromhex("030001bb60000000") + ZERO_PSK_WB, 2)
             info["psk_written"] = True
+        info.update(self.bring_up(ZERO_PSK))
+        info["mcu_state_after_tls"] = self.mcu_state()
+        self.log("init", **info)
+        return info
+
+    def bring_up(self, psk):
+        """Reset and configure the sensor, then open the TLS session with psk
+        (TlsError if the sensor uses another one)."""
+        info = {}
         self.send(0xA2, bytes.fromhex("0514"), 2)                      # reset
         _, chip = self.send(0x82, bytes.fromhex("0000000400"), 2)       # chip id
         c = self.payload(chip)
@@ -165,9 +175,7 @@ class Device:
         info["otp"] = self.payload(otp).hex()
         self.send(0x90, CONFIG, 2)                                     # upload config
         info["config"] = CONFIG.hex()
-        self.start_tls()
-        info["mcu_state_after_tls"] = self.mcu_state()
-        self.log("init", **info)
+        self.start_tls(psk)
         return info
 
     def mcu_state(self):
@@ -178,9 +186,9 @@ class Device:
         except RuntimeError:
             return "raw:" + rsps[-1][:32].hex()
 
-    def start_tls(self):
+    def start_tls(self, psk):
         """TLS 1.2 PSK handshake, device = client, in-process (gx_tls)."""
-        self.tls = PskServer(b"\0" * 32, log=self.log)
+        self.tls = PskServer(psk, log=self.log)
         rsps = self.send(0xD0, b"\0\0", 2)
         hello = rsps[-1]
         if hello[0] != 0xB0:

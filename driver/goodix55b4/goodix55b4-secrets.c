@@ -104,8 +104,7 @@ goodix55b4_psk_select (const char *path,
                path, error->message);
       return FALSE;
     }
-  fp_info ("using the PSK from %s (the sensor keeps its Windows pairing "
-           "key)", path);
+  fp_info ("using the PSK from %s", path);
   return TRUE;
 }
 

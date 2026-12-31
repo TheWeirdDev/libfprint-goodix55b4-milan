@@ -6,6 +6,7 @@ own 0xa0 pack, optionally split over several bulk transfers) and records
 every command it receives, so the tests can also check that the probe never
 sends anything outside its read-only set.
 """
+import json
 import os
 import struct
 import sys
@@ -15,6 +16,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "..", "tools"))
 import probe_55x4 as P  # noqa: E402
 
+# The all-zero PSK as written to the sensor (tools/capture_dataset_55b4.py)
+ZERO_PSK_WB = bytes.fromhex(
+    "ec35ae3abb45ed3f12c4751f1e5c2cc05b3c5452e9104d9f2a3118644f37a04b"
+    "6fd66b1d97cf80f1345f76c84f03ff30bb51bf308f2a9875c41e6592cd2a2f9e"
+    "60809b17b5316037b69bb2fa5d4c8ac31edb3394046ec06bbdacc57da6a756c5")
 WRITE_COMMANDS = {0x80, 0x90, 0x96, 0xA4, 0xE0, 0xF0, 0xF4}
 
 
@@ -36,11 +42,11 @@ class FakeSensor:
 
     def __init__(self, firmware="GF3268_RTSEC_APP_10041",
                  iap="MILAN_RTSEC_IAP_10027", psk_hash=P.ZERO_PSK_HASH,
-                 blob=b"", chip=bytes.fromhex("0ca10022"), reset_number=1024,
+                 blob=b"", whitebox=b"", chip=bytes.fromhex("0ca10022"), reset_number=1024,
                  otp=bytes(range(32)), chunk=None, corrupt=None,
                  silent=(), nop_ack=True):
         self.firmware, self.iap = firmware, iap
-        self.psk_hash, self.blob = psk_hash, blob
+        self.psk_hash, self.blob, self.whitebox = psk_hash, blob, whitebox
         self.chip, self.reset_number, self.otp = chip, reset_number, otp
         self.chunk, self.corrupt, self.silent = chunk, corrupt, set(silent)
         self.nop_ack = nop_ack
@@ -94,7 +100,8 @@ class FakeSensor:
             body = self.iap.encode().ljust(payload[0], b"\0")
         elif cmd == P.CMD_PRESET_PSK_READ:
             tlv = struct.unpack_from("<I", payload)[0]
-            data = {P.TLV_PSK_HASH: self.psk_hash, P.TLV_PSK_BLOB: self.blob}[tlv]
+            data = {P.TLV_PSK_HASH: self.psk_hash, P.TLV_PSK_BLOB: self.blob,
+                    P.TLV_PSK_WHITEBOX: self.whitebox}[tlv]
             body = (bytes((0,)) + struct.pack("<II", tlv, len(data)) + data
                     if data else b"\x01")
         elif cmd == P.CMD_RESET:
@@ -212,6 +219,22 @@ class Reports(unittest.TestCase):
     def test_unknown_psk_without_blob(self):
         self.assertLine(self.verdict(psk_hash=b"\x11" * 32),
                         "NOTE", "no Windows-sealed copy")
+
+    def test_stored_psk_not_readable(self):
+        r = self.verdict()
+        self.assertEqual(r["psk_whitebox_len"], 0)
+        self.assertLine(r, "OK", "does not return its stored PSK")
+
+    def test_readable_psk_is_flagged_but_never_reported(self):
+        # The container is as good as the key; reports get posted publicly.
+        r = self.verdict(whitebox=ZERO_PSK_WB)
+        self.assertLine(r, "NOTE", "returns its stored PSK")
+        self.assertNotIn(ZERO_PSK_WB.hex()[32:64], json.dumps(r))
+
+    def test_unknown_stored_psk_format_never_reported(self):
+        r = self.verdict(whitebox=b"\xa5" * 96)
+        self.assertLine(r, "NOTE", "96 bytes of unknown format")
+        self.assertNotIn("a5a5", json.dumps(r))
 
     def test_other_bootloader_noted(self):
         self.assertLine(self.verdict(iap="MILAN_RTSEC_IAP_10031"),

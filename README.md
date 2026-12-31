@@ -163,6 +163,37 @@ Before writing anything, read the sensor with `tools/probe_55x4.py`
 Requires `python-pyusb` and `python-cryptography`. The script is the same
 tool used to record the evaluation dataset.
 
+### Alternative: a random PSK made on this machine
+
+The zero PSK is public, so anyone who can record the USB traffic can decrypt
+the fingerprint images, and any device can pose as the sensor.
+`provision_random_psk.py` gives the sensor a random key instead, and writes
+it to `/etc/goodix55b4/psk.hex` for the driver:
+
+    sudo systemctl stop fprintd
+    sudo python3 tools/provision_random_psk.py           # check only, writes nothing
+    sudo python3 tools/provision_random_psk.py --write
+    sudo systemctl start fprintd
+
+> [!WARNING]
+> This is new: tested on one 27c6:55b4 so far (write, then verify through
+> fprintd). Like the zero-PSK write, it **overwrites the key on the sensor, so a
+> Windows pairing is lost** (it refuses to do that without
+> `--replace-pairing`). It needs firmware `GF3268_RTSEC_APP_10041`;
+> `--any-firmware` tries others.
+
+If it is interrupted, run it again: the key is saved to `psk.hex.pending`
+before the sensor is written, and becomes `psk.hex` once a TLS handshake
+proved that the sensor uses it. If you lose the key file, provision again;
+enrolled prints do not depend on the key. To go back to the zero PSK, delete
+the key file and run the `--write-zero-psk` command above.
+
+What it does not protect against: root on this machine can read the key
+file, and someone recording the USB traffic *during provisioning* gets the
+key, because the sensor only accepts it in an obfuscated form that anyone can
+open. A 55b4 on firmware 10041 refuses to hand its stored key back out;
+`tools/probe_55x4.py` (read-only) checks that on yours.
+
 ### Alternative: keep the Windows PSK (no reprovisioning)
 
 Instead of writing the zero PSK, the driver can use the random PSK the
