@@ -3,7 +3,7 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
-## Unreleased
+## v1.94.100.m12 - 2026-12-31
 
 - `tools/provision_random_psk.py` pairs the sensor with a random PSK made on
   this machine, as an alternative to the public all-zero one, and writes the
