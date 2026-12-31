@@ -114,8 +114,9 @@ goodix_send_mcu_switch_to_fdt_mode (FpDevice *dev, guint8 *mode,
                                     GoodixDefaultCallback callback,
                                     gpointer user_data)
 {
+  /* Unlike the down/up waits this reading is answered at once (~20 ms). */
   goodix_send_command (dev, GOODIX_CMD_MCU_SWITCH_TO_FDT_MODE, mode, length,
-                       free_func, 0, TRUE, goodix_receive_default,
+                       free_func, GOODIX_TIMEOUT, TRUE, goodix_receive_default,
                        G_CALLBACK (callback), user_data);
 }
 

@@ -37,6 +37,19 @@ the template is full but never evict the 12 enrolled ones. Needs a change
 in `milan/study/policy.c` victim selection and first a check that feature
 positions are stable through study.
 
+### Sensor reboot during a close (seen once)
+On 2026-12-24 (55b4, firmware 10041) the sensor ACKed the first sleep
+command of a close (0x60), never answered the second (0x92), and dropped off
+USB about 1 s later. It re-enumerated 0.3 s after that and reported "MCU has
+no config", so it had restarted. The driver recovered by itself: 0x92 timed
+out, the close finished, and the next open worked. The session before it was
+a normal match with no cancel. It happened while the device was opened and
+closed every ~2 s, once in 47 closes; the 220 closes logged before that day
+had none. Cause unknown. If it returns, compare the finger state at close and
+the time since the last open, and try a close without 0x92. To look for it:
+`journalctl -u fprintd | rg "timed out: 0x92|MCU has no config"` and
+`journalctl -k | rg "USB disconnect"`.
+
 ## Larger
 
 ### Finish the Milan review

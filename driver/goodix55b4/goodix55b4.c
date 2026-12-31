@@ -61,6 +61,8 @@ struct _FpiDeviceGoodix55b4
   gboolean           baseline_check;   /* GOODIX55B4_BASELINE_CHECK, per open */
   gboolean           lift_check;       /* GOODIX55B4_LIFT_CHECK, per open */
   gboolean           quality_retry;    /* GOODIX55B4_QUALITY_RETRY, per open */
+  gboolean           cancel_guard;     /* GOODIX55B4_CANCEL_GUARD, per open */
+  gboolean           in_exchange;      /* inside a libfprint critical section */
   guint              quality_retries_left; /* this open (goodix55b4-outcome.h) */
   gboolean           have_baseline_ref;
   Goodix55b4Baseline baseline_ref;     /* last clear FDT reading of this unit */
@@ -909,6 +911,9 @@ dev_open (FpDevice *dev)
   if (!self->quality_retry)
     fp_warn ("GOODIX55B4_QUALITY_RETRY=0: no-matches on poor images are "
              "reported as no-matches");
+  self->cancel_guard = goodix55b4_cancel_guard_enabled ();
+  if (!self->cancel_guard)
+    fp_warn ("GOODIX55B4_CANCEL_GUARD=0: a cancel drops readings in flight");
   baseline_open (self);
   activate_start (dev);
 }
@@ -1071,17 +1076,63 @@ scan_down_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
                          SCAN_WAIT_DOWN);
 }
 
+static GError *
+cancelled_error (void)
+{
+  return g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
+                              "Operation cancelled");
+}
+
+/* An image or "pressed" reading, from its request to its reply (~40 and
+ * ~20 ms, at most GOODIX_TIMEOUT). libfprint holds a cancel back meanwhile:
+ * dropped half way, the late reply would complete whatever command runs
+ * next, and a skipped image record breaks the TLS session for good. The
+ * finger waits stay outside, so cancelling those remains immediate. */
+static void
+scan_exchange_begin (FpDevice *dev)
+{
+  FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
+
+  if (!self->cancel_guard)
+    return;
+  g_assert (!self->in_exchange);
+  self->in_exchange = TRUE;
+  fpi_device_critical_enter (dev);
+}
+
+/* First thing in the reply callback. Returns TRUE if the scan is over: the
+ * exchange failed (consumes error) or was cancelled in the meantime. */
+static gboolean
+scan_exchange_ended (FpDevice *dev, FpiSsm *ssm, GError *error)
+{
+  FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
+  gboolean guarded = self->in_exchange;
+
+  if (guarded)
+    {
+      self->in_exchange = FALSE;
+      fpi_device_critical_leave (dev);
+    }
+  if (!error && guarded &&
+      g_cancellable_is_cancelled (fpi_device_get_cancellable (dev)))
+    {
+      fp_dbg ("cancelled during an exchange, stopping after its reply");
+      error = cancelled_error ();
+    }
+  if (!error)
+    return FALSE;
+  fpi_ssm_mark_failed (ssm, error);
+  return TRUE;
+}
+
 static void
 scan_image_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
                GError *error)
 {
   FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
 
-  if (error)
-    {
-      fpi_ssm_mark_failed (ssm, error);
-      return;
-    }
+  if (scan_exchange_ended (dev, ssm, error))
+    return;
   if (!image_crc_ok (self, ssm, data, len, SCAN_IMAGE, "finger"))
     return;
   g_clear_pointer (&self->frame, g_free);
@@ -1103,11 +1154,8 @@ scan_pressed_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
   FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
   FdtReading r;
 
-  if (error)
-    {
-      fpi_ssm_mark_failed (ssm, error);
-      return;
-    }
+  if (scan_exchange_ended (dev, ssm, error))
+    return;
   if (!parse_fdt (data, len, &r))
     {
       fpi_ssm_mark_failed (ssm, fpi_device_error_new (FP_DEVICE_ERROR_PROTO));
@@ -1149,11 +1197,8 @@ scan_setup_cb (FpDevice *dev, guint8 *data, guint16 len, gpointer ssm,
   FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
   g_autofree guint16 *setup = NULL;
 
-  if (error)
-    {
-      fpi_ssm_mark_failed (ssm, error);
-      return;
-    }
+  if (scan_exchange_ended (dev, ssm, error))
+    return;
   if (!image_crc_ok (self, ssm, data, len, SCAN_REFRESH_SETUP, "setup"))
     return;
   setup = g_new (guint16, GOODIX55B4_PIXELS);
@@ -1201,7 +1246,10 @@ scan_run_state (FpiSsm *ssm, FpDevice *dev)
       if (self->setup_stale &&
           !(self->lift_forced && !self->have_baseline_ref) &&
           baseline_accept (self, self->fdt_down, "scan"))
-        goodix_tls_read_image (dev, scan_setup_cb, ssm);
+        {
+          scan_exchange_begin (dev);
+          goodix_tls_read_image (dev, scan_setup_cb, ssm);
+        }
       else
         fpi_ssm_next_state (ssm);
       break;
@@ -1227,11 +1275,13 @@ scan_run_state (FpiSsm *ssm, FpDevice *dev)
                                  "Lift the finger and touch the sensor again"));
           break;
         }
+      scan_exchange_begin (dev);
       goodix_tls_read_image (dev, scan_image_cb, ssm);
       break;
 
     case SCAN_PRESSED:
       payload = fdt_payload (GOODIX55B4_FDT_OP_MODE, self->fdt_down, &len);
+      scan_exchange_begin (dev);
       goodix_send_mcu_switch_to_fdt_mode (dev, payload, len, g_free,
                                           scan_pressed_cb, ssm);
       break;
@@ -1414,13 +1464,6 @@ retry_for (const GoodixMilanRuntimeOutput *out)
   if (out->coverage < GOODIX_MILAN_ENROLL_MIN_COVERAGE)
     return fpi_device_retry_new (FP_DEVICE_RETRY_CENTER_FINGER);
   return fpi_device_retry_new (FP_DEVICE_RETRY_GENERAL);
-}
-
-static GError *
-cancelled_error (void)
-{
-  return g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
-                              "Operation cancelled");
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1894,13 +1937,12 @@ dev_cancel (FpDevice *dev)
   FpiDeviceGoodix55b4 *self = FPI_DEVICE_GOODIX55B4 (dev);
 
   /* Drop the pending FDT wait (its reply will be ignored) and fail the scan;
-   * the scan's completion reports the cancellation to libfprint. */
+   * the scan's completion reports the cancellation to libfprint. Not called
+   * during an image or "pressed" reading (scan_exchange_begin). */
   g_clear_pointer (&self->up_watchdog, g_source_destroy);
   goodix_abort_command (dev);
   if (self->scan_ssm)
-    fpi_ssm_mark_failed (self->scan_ssm,
-                         g_error_new_literal (G_IO_ERROR, G_IO_ERROR_CANCELLED,
-                                              "Operation cancelled"));
+    fpi_ssm_mark_failed (self->scan_ssm, cancelled_error ());
 }
 
 /* ------------------------------------------------------------------------ */

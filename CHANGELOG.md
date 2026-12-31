@@ -3,6 +3,17 @@
 Versions are `<libfprint version>.m<n>`; each `v…` tag is built and published
 as a GitHub release with its section below as the release notes.
 
+## Unreleased
+
+- A cancel that arrives while an image or finger reading is in flight now
+  takes effect after its reply (normally under 50 ms) instead of dropping it.
+  The late reply could be taken for the reply to the next command, and a
+  skipped image broke the TLS session until the device was reopened.
+  Cancelling while waiting for a finger is still immediate.
+  `GOODIX55B4_CANCEL_GUARD=0` turns this off.
+- The finger reading after an image (0x36) now times out after 1 s like the
+  other commands; without a reply the scan used to wait until cancelled.
+
 ## v1.94.100.m11 - 2026-12-18
 
 - Support for the Goodix 27c6:55a4 (Lenovo ThinkBook 14/15 G2 ITL and
