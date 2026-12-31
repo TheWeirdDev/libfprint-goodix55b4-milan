@@ -326,10 +326,59 @@ class Provision(unittest.TestCase):
         self.assertNotIn(s.psk.hex(), self.said[-1])
 
 
-class ZeroPskCapture(unittest.TestCase):
+class CapturePsk(unittest.TestCase):
+    """Which key the capture tool opens the sensor with."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.key_file = os.path.join(tmp.name, "psk.hex")
+
+    def capture_init(self, sensor, **kw):
+        dev = sensor.open()
+        info = dev.init(kw.pop("write_zero_psk", False), self.key_file)
+        self.assertNotIn(sensor.psk.hex(), dev.events.getvalue() + repr(info))
+        return info
+
+    def write_key(self, psk, psk_hash):
+        with open(self.key_file, "w") as f:
+            f.write("%s\n%s\n" % (psk.hex(), psk_hash.hex()))
+
+    def test_key_file_opens_a_provisioned_sensor(self):
+        s = Sensor()
+        prov.provision(s.open, self.key_file, write=True, say=lambda _: None)
+        psk, writes = s.psk, list(s.writes)
+        self.capture_init(s)  # completes a TLS handshake
+        self.assertEqual((s.psk, s.writes), (psk, writes))
+
+    def test_zero_psk_sensor_ignores_the_key_file(self):
+        self.write_key(b"K" * 32, b"H" * 32)
+        s = Sensor()
+        self.assertIn("mcu_state_after_tls", self.capture_init(s))
+        self.assertEqual(s.writes, [])
+
+    def test_refuses_without_the_right_key(self):
+        s = Sensor(psk=b"W" * 32)
+        with self.assertRaisesRegex(SystemExit, "no valid key file"):
+            self.capture_init(s)
+        self.write_key(b"K" * 32, b"H" * 32)
+        with self.assertRaisesRegex(SystemExit, "not the one it holds"):
+            self.capture_init(s)
+        self.write_key(b"W" * 31, s.hash())
+        with self.assertRaisesRegex(SystemExit, "no valid key file"):
+            self.capture_init(s)
+        self.assertEqual((s.psk, s.writes), (b"W" * 32, []))
+
+    def test_wrong_psk_with_the_right_hash_fails_the_handshake(self):
+        s = Sensor(psk=b"W" * 32)
+        self.write_key(b"K" * 32, s.hash())
+        with self.assertRaises(gx_tls.TlsError):
+            self.capture_init(s)
+
     def test_capture_tool_still_provisions_the_zero_psk(self):
         s = Sensor(psk=b"W" * 32)
-        info = s.open().init(write_zero_psk=True)
+        self.write_key(s.psk, s.hash())  # the flag wins over the key file
+        info = self.capture_init(s, write_zero_psk=True)
         self.assertEqual(s.psk, bytes(32))
         self.assertTrue(info["psk_written"])
         self.assertIn("mcu_state_after_tls", info)

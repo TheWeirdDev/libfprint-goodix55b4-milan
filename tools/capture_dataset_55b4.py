@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Capture a raw-frame test set from a Goodix 27c6:55b4/5584/55a4 (zero PSK) for milan-cli.
+"""Capture a raw-frame test set from a Goodix 27c6:55b4/5584/55a4 for milan-cli.
 
 Based on goodix_55b4_nofw_0psk.py, but headless, and it never changes the PSK
 unless --write-zero-psk is given. Finger detection uses the dynamic FDT rules
 from docs/FDT-55b4.md (down = baseline>>1, up = pressed>>1 + 20), so a session also
 exercises those rules on real hardware.
+
+The sensor must use the all-zero PSK or the one in the driver's key file
+(/etc/goodix55b4/psk.hex; --psk-file names another). The key itself is never
+saved or logged.
 
 Output directory:
   setup.raw            no-finger TX-on frame (u16 LE, 108x88 row-major)
@@ -33,6 +37,7 @@ import usb.util
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gx_fdt import clamp, forced_up_table, legacy_up_table, up_table  # noqa: E402
+from gx_keyfile import KEY_FILE, load_key_file  # noqa: E402
 from gx_tls import PskServer, TlsError  # noqa: E402
 
 VID, PIDS = 0x27C6, (0x55B4, 0x5584, 0x55A4)
@@ -140,25 +145,42 @@ class Device:
         return rsp[7:7 + ln - 1]
 
     # ---- bring-up ----
-    def init(self, write_zero_psk):
+    def init(self, write_zero_psk, psk_file=KEY_FILE):
         info = {}
+        psk = ZERO_PSK
         self.send(0x00, b"\0\0\0\0", 1)
         _, fw = self.send(0xA8, b"\0\0", 2)
         info["firmware"] = self.payload(fw).rstrip(b"\0").decode(errors="replace")
         rsps = self.send(0xE4, bytes.fromhex("070002bb00000000"), 2)
         psk_hash = self.payload(rsps[-1])[9:]
         info["psk_hash"] = psk_hash.hex()
-        if psk_hash != ZERO_PSK_HASH:
-            if not write_zero_psk:
-                sys.exit("device PSK hash %s is not the zero-PSK hash; refusing to "
-                         "continue (pass --write-zero-psk to provision it)" % psk_hash.hex())
+        if psk_hash != ZERO_PSK_HASH and not write_zero_psk:
+            psk = self._psk_from_file(psk_file, psk_hash)
+        elif psk_hash != ZERO_PSK_HASH:
             self.send(0xE0, bytes.fromhex("020001bb" "0e000000" "4141414142424242434343434444"), 2)
             self.send(0xE0, bytes.fromhex("030001bb60000000") + ZERO_PSK_WB, 2)
             info["psk_written"] = True
-        info.update(self.bring_up(ZERO_PSK))
+        info.update(self.bring_up(psk))
         info["mcu_state_after_tls"] = self.mcu_state()
         self.log("init", **info)
         return info
+
+    @staticmethod
+    def _psk_from_file(path, psk_hash):
+        """The PSK in the key file if it is the one the sensor holds."""
+        try:
+            psk, file_hash = load_key_file(path)
+        except OSError as e:
+            sys.exit("the sensor does not use the zero PSK, and its key file cannot be "
+                     "read: %s" % e)
+        if psk is None:
+            why = "there is no valid key file at %s" % path
+        elif file_hash != psk_hash:
+            why = "the key in %s is not the one it holds" % path
+        else:
+            return psk
+        sys.exit("the sensor does not use the zero PSK, and %s. Name its key file with "
+                 "--psk-file (--write-zero-psk would replace the sensor's key)" % why)
 
     def bring_up(self, psk):
         """Reset and configure the sensor, then open the TLS session with psk
@@ -348,7 +370,10 @@ def main():
                     help="old finger-up rule (pressed + delta on every channel, "
                          "no lift watchdog); hangs on partial touches")
     ap.add_argument("--write-zero-psk", action="store_true",
-                    help="provision the zero PSK if the device has another one")
+                    help="provision the zero PSK if the device has another one "
+                         "(the key file is then stale: delete it)")
+    ap.add_argument("--psk-file", default=os.environ.get("GOODIX55B4_PSK_FILE") or KEY_FILE,
+                    help="key file of a sensor without the zero PSK (default %(default)s)")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -356,7 +381,7 @@ def main():
     events = open(os.path.join(args.out, "events.jsonl"), "a")
     dev = Device(events, usb_reset=not args.no_usb_reset)
     try:
-        info = dev.init(args.write_zero_psk)
+        info = dev.init(args.write_zero_psk, args.psk_file)
         info.update(finger=args.finger, fdt_up_delta=FDT_UP_DELTA, run_id=run_id)
         with open(os.path.join(args.out, "session-%d.json" % run_id), "w") as f:
             json.dump(info, f, indent=1)
