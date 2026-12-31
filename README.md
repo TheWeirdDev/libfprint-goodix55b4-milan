@@ -317,6 +317,11 @@ paths of the example programs.
     GOODIX55B4_DATASET=~/55b4-set scripts/run-tests.sh  # + tests on real frames
     scripts/run-tsan.sh                               # threaded code, TSan
 
+The `goodix55b4-sim` suite runs the whole driver, from open to close, against
+a simulated sensor (`tests/goodix55b4-sim.c`): USB framing, TLS, finger
+detection, enrolling and identifying generated fingerprints, and faults such
+as a missing reply or a sensor restart. It needs no hardware.
+
 The real-frame tests replay captures made with `tools/capture_dataset_55b4.py`
 (enroll, verify, identify, impostors, study policies). Fingerprints are
 personal data: keep the dataset outside the repository.

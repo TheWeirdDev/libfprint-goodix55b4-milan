@@ -98,6 +98,24 @@ exe = executable('test-goodix55b4-cancel', 'tests/test-goodix55b4-cancel.c',
 )
 test('goodix55b4-cancel', exe, env: test_env, protocol: 'tap', timeout: 30)
 
+# The whole driver from open to close, against a simulated sensor: the test
+# program defines the GUsb calls itself (tests/goodix55b4-sim.c), so USB
+# framing, TLS, image decryption, finger detection and matching all run for
+# real. Some tests wait for a 1 s command timeout.
+exe = executable('test-goodix55b4-sim',
+  'tests/test-goodix55b4-sim.c', 'tests/goodix55b4-sim.c',
+  c_args: goodix55b4_cflags + lf_inc + ['-Werror'],
+  link_with: driver,
+  dependencies: [
+    cc.find_library('fprint-private', dirs: lf_build / 'libfprint', static: true),
+    cc.find_library('nbis', dirs: lf_build / 'libfprint', static: true),
+    dependency('gmodule-2.0'),
+    cc.find_library('m'),
+  ] + deps,
+  build_rpath: lf_build / 'libfprint',
+)
+test('goodix55b4-sim', exe, env: test_env, protocol: 'tap', timeout: 120)
+
 # Python tools and scripts (no libfprint symbols needed). test_integrate.py
 # edits the pinned libfprint release's files, read from the git checkout.
 python = find_program('python3')
