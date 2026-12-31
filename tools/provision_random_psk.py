@@ -33,6 +33,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import usb.core  # noqa: E402
 from capture_dataset_55b4 import ZERO_PSK_HASH, Device  # noqa: E402
+from gx_keyfile import KEY_FILE, load_key_file  # noqa: E402
 from gx_tls import TlsError  # noqa: E402
 from gx_whitebox import PSK_LEN, is_whitebox, wrap  # noqa: E402
 
@@ -48,7 +49,6 @@ BLOB_MARKER = b"AAAABBBBCCCCDD"
 
 FIRMWARE_PREFIXES = ("GF3268_RTSEC_APP_", "GF3208_RTSEC_APP_")
 TESTED_FIRMWARE = ("GF3268_RTSEC_APP_10041",)
-DEFAULT_OUT = "/etc/goodix55b4/psk.hex"
 
 
 class ProvisionError(RuntimeError):
@@ -173,16 +173,6 @@ def refusal(firmware, psk_hash, any_firmware, replace_pairing, known_hash=None):
     return None
 
 
-def load_key_file(out):
-    """(PSK, hash) of an existing key file, or (None, None)."""
-    try:
-        with open(out) as f:
-            psk, psk_hash = f.read().split("\n")[:2]
-        return bytes.fromhex(psk), bytes.fromhex(psk_hash)
-    except (FileNotFoundError, ValueError):
-        return None, None
-
-
 def proves_key(dev, psk):
     """True if the sensor completes a TLS handshake with psk."""
     try:
@@ -274,7 +264,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--write", action="store_true",
                     help="replace the key on the sensor (default: check only)")
-    ap.add_argument("--out", default=DEFAULT_OUT,
+    ap.add_argument("--out", default=KEY_FILE,
                     help="key file to write (default %(default)s)")
     ap.add_argument("--force", action="store_true",
                     help="replace an existing key file (to change the key)")
